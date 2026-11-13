@@ -1,0 +1,946 @@
+// ConvictionSplitscreen - Ultimate ASI Loader plugin for Splinter Cell: Conviction (PC, Conviction_game.exe 1.04).
+// Local two-player split screen in one game, built on the Xbox 360 split-screen code still in the exe.
+//
+// Session: the pre-game menu manager's split flags (mgr+0x2F8 split, +0x300 solo) are set by
+// "InitMPConnection TYPE=SPLIT" and cleared by UnInit / another InitMPConnection. A wrapper on its command
+// handler (vtbl +0x2C) starts the session when they turn on: player 2's profile is signed in to slot 1
+// (pm+0x234), and the first viewport gets a real second UInput at vp+0x60, made the way the UViewport ctor
+// makes its own. The game's lobby commands then work as on the 360. GetConnectionTypes gets the
+// "SplitScreen" entry (id 2).
+//
+// Input: every UInput gets a virtual pad id = its player (0 / 1), so profile, PEC and lobby code see the
+// 360 layout. XInputGetState / SetState (IAT) map the virtual id to the configured XInput user (none for
+// keyboard and mouse). The pad gate 0x8F0009 passes for split players while the game window is
+// foreground (stub keeps every register but eax). Rumble follows the viewport, not the main pad.
+// Keyboard and mouse stay with the first viewport (player 1). In game the lobby's second input sits out.
+//
+// Layout: the game's halving (0x798577) is replaced by an absolute layout from the window client size,
+// side by side or top / bottom, re-applied when the window size changes. FOV multiplier and the menu
+// width doubling follow the layout. The split URL flag is kept for co-op maps loaded during a session.
+//
+// Offline only: nothing acts while the net flag 0x142DFC4 is set. Steps aside if Fusion Fix's split screen
+// is enabled. Every site is checked against its bytes first.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <share.h>
+#include "scc.h"
+
+using scc::g_log;
+using scc::g_ini;
+using scc::OpenLog;
+using scc::Log;
+using scc::ReadFloat;
+using scc::Trim;
+using scc::CheckBytes;
+using scc::WriteCode;
+using scc::WriteCodeAtomic;
+using scc::PatchSlot;
+using scc::GameIsForeground;
+
+// Read by the naked stubs.
+static volatile BYTE s_gate = 0;   // a split player's ReadInput is running
+static volatile BYTE s_focus = 0;  // the game window is foreground
+static DWORD s_connBack = 0x00D7E841;
+
+static void __cdecl AddSplitType(BYTE* ebp);
+
+namespace {
+
+// ---------------------------------------------------------------------------------------------
+// Addresses (retail 1.04)
+// ---------------------------------------------------------------------------------------------
+constexpr DWORD kTimestamp = 0x4BF6EA5E, kImageSize = 0x1121000;
+
+constexpr DWORD FN_GetEngine = 0x00792C63;
+constexpr DWORD G_NetFlag = 0x0142DFC4;
+constexpr DWORD G_Session = 0x0142DFB8;
+constexpr DWORD FN_SessionGetInt = 0x00845154;   // thiscall(session, idx)
+constexpr DWORD G_Warn = 0x01265ED8;
+constexpr DWORD FN_TransientPkg = 0x004489DE;
+constexpr DWORD FN_ConstructObject = 0x0044D2AC; // cdecl(class, outer, name, flags, template, err, root)
+constexpr DWORD FN_ArrayAdd = 0x00457A2D;        // thiscall(TArray*, const DWORD*)
+constexpr DWORD FN_ArrayRemove = 0x00824DB6;     // thiscall(TArray*, void**)
+constexpr DWORD FN_StrCtorA = 0x0040C571;        // FString(const char*)
+constexpr DWORD FN_StrCtorW = 0x0040C356;        // FString(const wchar_t*)
+constexpr DWORD FN_StrDtor = 0x0040C431;
+constexpr DWORD FN_StrEmpty = 0x0040C412;
+constexpr DWORD FN_StrAssign = 0x0040D35D;       // FString = const char*
+constexpr DWORD FN_StrArrayAdd = 0x00444F8B;     // TArray<FString>::AddItem
+constexpr DWORD FN_Localize = 0x00445AEA;        // cdecl(section, key, package, 0, 0) -> wchar_t*
+constexpr DWORD FN_GetProfile = 0x00790A89;      // thiscall(pm, slot)
+constexpr DWORD FN_Resize = 0x00849ACC;          // thiscall(vp, w, h, flags, -1)
+constexpr DWORD FN_IsEntryUrl = 0x00872422;      // thiscall(url)
+
+constexpr DWORD VT_PreGameMgr = 0x011ACE64;
+constexpr DWORD SLOT_Command = 0x2C;
+constexpr DWORD FN_Command = 0x00D7C2EA;
+constexpr DWORD VT_WinViewport = 0x010EAB3C;
+constexpr DWORD SLOT_Rumble = 0x60, FN_Rumble = 0x008EFD29;
+constexpr DWORD SLOT_ReadInput = 0x68, FN_ReadInput = 0x008F0A90;
+constexpr DWORD SLOT_AssignPad = 0xD0, FN_AssignPad = 0x008EFE6D;
+constexpr DWORD FN_PadGate = 0x008F0009;
+constexpr DWORD CALL_DIPoll = 0x008F0BB7, FN_DIPoll = 0x008EFE88;
+constexpr DWORD CALL_Layout = 0x007A187A, FN_Layout = 0x00798577;
+constexpr DWORD CALL_HasSplit = 0x007A083F, FN_HasOption = 0x00871DFB;
+constexpr DWORD CALL_Fov1 = 0x005B3312, CALL_Fov2 = 0x005BA3F4, FN_SplitFov = 0x0051AF67;
+constexpr DWORD SITE_ConnTypes = 0x00D7E83C;
+constexpr DWORD SITE_MenuWidth = 0x00858E1D;     // shl dword ptr [esi+4],1 (menu width x2 in split)
+constexpr DWORD IAT_XGetState = 0x00F29B20, IAT_XSetState = 0x00F29B24;
+
+constexpr DWORD G_PadIsXInput = 0x01430E34;      // DWORD[2]
+constexpr DWORD G_PadDevice = 0x01430E28;        // IDirectInputDevice8*[2]
+constexpr DWORD G_PadAcquired = 0x01430E18;      // BYTE[2]
+
+// Engine / viewport / profile fields
+constexpr DWORD E_Client = 0x44, E_Flags = 0x1FC, E_Vp2 = 0x210;
+constexpr DWORD E_IsSplit = 0x118, E_ProfileMgr = 0x1F0;
+constexpr DWORD CL_Viewports = 0x2C, CL_NewViewport = 0x7C;
+constexpr DWORD VP_InputClass = 0x54, VP_Input = 0x58, VP_Input2 = 0x60, VP_Inputs = 0x64;
+constexpr DWORD VP_SizeX = 0xD8, VP_SizeY = 0xDC, VP_OrgX = 0xE8, VP_OrgY = 0xEC, VP_FullX = 0xF0, VP_FullY = 0xF4;
+constexpr DWORD VP_Window = 0x3F4;
+constexpr DWORD VF_VpIsFull = 0x8C, VF_VpResize = 0x90, VF_VpRemoveInput2 = 0xE4, VF_VpInit2 = 0xE8;
+constexpr DWORD VF_InGetId = 0xA4, VF_InSetId = 0xA8, VF_InInit = 0x60;
+constexpr DWORD VF_SignIn = 0x14;
+constexpr DWORD PM_Slot1 = 0x230, PM_Slot2 = 0x234;
+constexpr DWORD MGR_Split = 0x2F8, MGR_Solo = 0x300;
+constexpr DWORD CAM_NoSplitFov = 0x25AD8;
+
+constexpr WORD XB_Start = 0x0010;
+
+// ---------------------------------------------------------------------------------------------
+// Memory helpers
+// ---------------------------------------------------------------------------------------------
+inline DWORD U32(const void* p, DWORD off) { return *reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(p) + off); }
+inline BYTE* PTR(const void* p, DWORD off) { return reinterpret_cast<BYTE*>(U32(p, off)); }
+inline DWORD& R32(void* p, DWORD off) { return *reinterpret_cast<DWORD*>(static_cast<BYTE*>(p) + off); }
+inline void* VF(const void* obj, DWORD off) { return reinterpret_cast<void*>(U32(PTR(obj, 0), off)); }
+DWORD CallTarget(DWORD site) { return site + 5 + *reinterpret_cast<int*>(site + 1); }
+
+struct FStr {  // FString (0x14 bytes); padded
+    DWORD d[8];
+};
+
+// ---------------------------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------------------------
+char g_dir[MAX_PATH];
+bool g_enabled = true;
+bool g_stepAside = false;
+bool g_installed = false;
+
+struct Cfg {
+    bool horizontal = false;
+    int pad[2] = {-1, 0};  // XInput user per player; -1 = keyboard and mouse
+    char p2Name[64] = "Player2";
+    bool p2Pause = true;
+    float fov = 0.f;       // 0 = auto
+    bool logMenu = true;
+} g_cfg;
+
+void ReadStr(const char* key, const char* def, char* out, DWORD n) {
+    GetPrivateProfileStringA("Splitscreen", key, def, out, n, g_ini);
+    Trim(out);
+}
+
+void LoadCfg(bool log) {
+    char b[64];
+    ReadStr("Layout", "Vertical", b, sizeof(b));
+    g_cfg.horizontal = _stricmp(b, "Horizontal") == 0;
+    ReadStr("Player1", "KBM", b, sizeof(b));
+    int p1 = atoi(b);
+    g_cfg.pad[0] = (p1 >= 1 && p1 <= 4) ? p1 - 1 : -1;
+    ReadStr("Player2", "1", b, sizeof(b));
+    int p2 = atoi(b);
+    g_cfg.pad[1] = (p2 >= 1 && p2 <= 4) ? p2 - 1 : 0;
+    ReadStr("Player2Profile", "Player2", g_cfg.p2Name, sizeof(g_cfg.p2Name));
+    for (char* c = g_cfg.p2Name; *c; ++c)
+        if (strchr("\\/:*?\"<>|@", *c)) *c = '_';
+    if (!g_cfg.p2Name[0]) strcpy_s(g_cfg.p2Name, "Player2");
+    g_cfg.p2Pause = GetPrivateProfileIntA("Splitscreen", "Player2Pause", 1, g_ini) != 0;
+    g_cfg.fov = ReadFloat("Splitscreen", "FOVMultiplier", 0.f);
+    if (g_cfg.fov < 0.f) g_cfg.fov = 0.f;
+    if (g_cfg.fov > 3.f) g_cfg.fov = 3.f;
+    g_cfg.logMenu = GetPrivateProfileIntA("Splitscreen", "LogMenu", 1, g_ini) != 0;
+    if (log)
+        Log("Settings: Layout=%s Player1=%s%d Player2=pad %d Player2Profile=%s Player2Pause=%d FOVMultiplier=%.2f",
+            g_cfg.horizontal ? "Horizontal" : "Vertical", g_cfg.pad[0] < 0 ? "KBM/" : "pad ", g_cfg.pad[0] + 1,
+            g_cfg.pad[1] + 1, g_cfg.p2Name, g_cfg.p2Pause, g_cfg.fov);
+    if (log && g_cfg.pad[0] == g_cfg.pad[1]) Log("Warning: both players use controller %d", g_cfg.pad[1] + 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Engine access
+// ---------------------------------------------------------------------------------------------
+using PtrFn = BYTE*(__cdecl*)();
+using ThisPtrFn = BYTE*(__fastcall*)(void*, void*);
+using ThisIntFn = int(__fastcall*)(void*, void*);
+using ThisVoidFn = void(__fastcall*)(void*, void*);
+
+BYTE* Engine() { return reinterpret_cast<PtrFn>(FN_GetEngine)(); }
+bool Net() { return *reinterpret_cast<volatile DWORD*>(G_NetFlag) != 0; }
+BYTE* Vp1(BYTE* e) {
+    BYTE* cl = PTR(e, E_Client);
+    if (!cl || static_cast<int>(U32(cl, CL_Viewports + 4)) <= 0) return nullptr;
+    return PTR(PTR(cl, CL_Viewports), 0);
+}
+BYTE* Vp2(BYTE* e) { return PTR(e, E_Vp2); }
+bool SplitFlag(BYTE* e) { return (U32(e, E_Flags) & 0x100) != 0; }
+BYTE* ProfileMgr(BYTE* e) { return reinterpret_cast<ThisPtrFn>(VF(e, E_ProfileMgr))(e, nullptr); }
+
+int GetId(BYTE* in) { return reinterpret_cast<ThisIntFn>(VF(in, VF_InGetId))(in, nullptr); }
+void SetId(BYTE* in, int id) {
+    if (in && GetId(in) != id) reinterpret_cast<void(__fastcall*)(void*, void*, int)>(VF(in, VF_InSetId))(in, nullptr, id);
+}
+
+int SessionMode() {
+    BYTE* s = PTR(reinterpret_cast<void*>(G_Session), 0);
+    if (!s || !PTR(s, 0x28)) return -1;
+    return reinterpret_cast<int(__fastcall*)(void*, void*, int)>(FN_SessionGetInt)(s, nullptr, 3);
+}
+
+HWND GameWindow(BYTE* vp) {
+    BYTE* w = vp ? PTR(vp, VP_Window) : nullptr;
+    return w ? reinterpret_cast<HWND>(PTR(w, 4)) : nullptr;
+}
+
+// ---------------------------------------------------------------------------------------------
+// State (game thread only)
+// ---------------------------------------------------------------------------------------------
+bool g_session = false;   // between InitMPConnection TYPE=SPLIT and its end
+bool g_endPending = false;
+BYTE* g_mgr = nullptr;    // the pre-game manager seen last
+bool g_inGame = false;    // a split map with two viewports
+bool g_tablesSaved = false;
+DWORD g_savedXI[2];
+BYTE g_savedAcq[2];
+bool g_relayout = false;
+bool g_splitApplied = false;  // our layout shrank vp1
+DWORD g_lastLayoutTick = 0;
+volatile int g_rumbleRole = -1;
+bool g_p2StartPrev = false;
+int g_menuLines = 0;
+
+bool Active(BYTE* e) {
+    return g_installed && e && !Net() && (g_session || (SplitFlag(e) && Vp2(e)));
+}
+
+void SaveTables() {
+    if (g_tablesSaved) return;
+    for (int i = 0; i < 2; ++i) {
+        g_savedXI[i] = *reinterpret_cast<DWORD*>(G_PadIsXInput + 4 * i);
+        g_savedAcq[i] = *reinterpret_cast<BYTE*>(G_PadAcquired + i);
+    }
+    g_tablesSaved = true;
+}
+
+// Both virtual pad ids read through XInput; a slot without a DirectInput device must never be unacquired.
+void PrepTables(int role) {
+    SaveTables();
+    *reinterpret_cast<DWORD*>(G_PadIsXInput + 4 * role) = 1;
+    if (!U32(reinterpret_cast<void*>(G_PadDevice + 4 * role), 0)) *reinterpret_cast<BYTE*>(G_PadAcquired + role) = 0;
+}
+
+void RestoreTables() {
+    if (!g_tablesSaved) return;
+    for (int i = 0; i < 2; ++i) {
+        *reinterpret_cast<DWORD*>(G_PadIsXInput + 4 * i) = g_savedXI[i];
+        if (U32(reinterpret_cast<void*>(G_PadDevice + 4 * i), 0)) *reinterpret_cast<BYTE*>(G_PadAcquired + i) = g_savedAcq[i];
+    }
+    g_tablesSaved = false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session
+// ---------------------------------------------------------------------------------------------
+bool CreateSecondInput(BYTE* vp) {
+    if (PTR(vp, VP_Input2)) return true;
+    void* cls = PTR(vp, VP_InputClass);
+    if (!cls) return false;
+    void* outer = reinterpret_cast<void*(__cdecl*)()>(FN_TransientPkg)();
+    using CtorFn = BYTE*(__cdecl*)(void*, void*, DWORD, DWORD, DWORD, void*, DWORD);
+    BYTE* in = reinterpret_cast<CtorFn>(FN_ConstructObject)(cls, outer, 0, 0, 0, PTR(reinterpret_cast<void*>(G_Warn), 0), 0);
+    if (!in) return false;
+    R32(vp, VP_Input2) = reinterpret_cast<DWORD>(in);
+    DWORD item = reinterpret_cast<DWORD>(in);
+    reinterpret_cast<void(__fastcall*)(void*, void*, const DWORD*)>(FN_ArrayAdd)(vp + VP_Inputs, nullptr, &item);
+    reinterpret_cast<void(__fastcall*)(void*, void*, void*)>(VF(in, VF_InInit))(in, nullptr, vp);
+    return true;
+}
+
+void SignInPlayer2(BYTE* pm) {
+    FStr name{};
+    reinterpret_cast<void(__fastcall*)(void*, void*, const char*)>(FN_StrCtorA)(&name, nullptr, g_cfg.p2Name);
+    reinterpret_cast<int(__fastcall*)(void*, void*, void*, int, int)>(VF(pm, VF_SignIn))(pm, nullptr, &name, 1, 0);
+    reinterpret_cast<ThisVoidFn>(FN_StrDtor)(&name, nullptr);
+    // Written directly: pm vtbl+0x17C would also re-sign-in player 1 from disk.
+    R32(pm, PM_Slot2) = 1;
+    BYTE* prof = reinterpret_cast<BYTE*(__fastcall*)(void*, void*, int)>(FN_GetProfile)(pm, nullptr, 1);
+    Log("Player 2 profile \"%s\" signed in to slot 1 (%s); player 1 slot %d", g_cfg.p2Name,
+        prof ? "ok" : "MISSING", static_cast<int>(U32(pm, PM_Slot1)));
+}
+
+void StartSession(BYTE* e) {
+    if (Net()) {
+        Log("Split session refused: networked session");
+        return;
+    }
+    g_session = true;
+    g_endPending = false;
+    Log("Split session started");
+    if (BYTE* pm = ProfileMgr(e)) SignInPlayer2(pm);
+    BYTE* v1 = Vp1(e);
+    if (!v1) {
+        Log("No viewport; player 2 has no lobby input");
+        return;
+    }
+    if (!CreateSecondInput(v1)) Log("Could not create player 2's input");
+    SetId(PTR(v1, VP_Input), 0);
+    SetId(PTR(v1, VP_Input + 4), 0);
+    SetId(PTR(v1, VP_Input2), 1);
+    Log("Lobby inputs: player 1 %p, player 2 %p", PTR(v1, VP_Input), PTR(v1, VP_Input2));
+}
+
+void EndSession(BYTE* e, const char* why) {
+    g_session = false;
+    g_endPending = false;
+    Log("Split session ended (%s)", why);
+    BYTE* v1 = Vp1(e);
+    if (v1 && PTR(v1, VP_Input2)) reinterpret_cast<ThisVoidFn>(VF(v1, VF_VpRemoveInput2))(v1, nullptr);  // game's own; clears pm+0x234
+    if (BYTE* pm = ProfileMgr(e)) R32(pm, PM_Slot2) = static_cast<DWORD>(-1);
+    if (v1) {
+        SetId(PTR(v1, VP_Input), -1);
+        SetId(PTR(v1, VP_Input + 4), -1);
+    }
+    if (BYTE* v2 = Vp2(e)) SetId(PTR(v2, VP_Input), -1);
+    RestoreTables();
+    g_inGame = false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------------------------
+void FullSize(BYTE* v1, int* w, int* h) {
+    RECT r{};
+    HWND hw = GameWindow(v1);
+    if (hw && GetClientRect(hw, &r) && r.right > 0 && r.bottom > 0) {
+        *w = r.right;
+        *h = r.bottom;
+    } else if (static_cast<int>(U32(v1, VP_FullX)) > 0 && static_cast<int>(U32(v1, VP_FullY)) > 0) {
+        *w = static_cast<int>(U32(v1, VP_FullX));
+        *h = static_cast<int>(U32(v1, VP_FullY));
+    } else {
+        *w = static_cast<int>(U32(v1, VP_SizeX));
+        *h = static_cast<int>(U32(v1, VP_SizeY));
+    }
+}
+
+struct Rects {
+    int x1, y1, w1, h1, x2, y2, w2, h2;
+};
+
+Rects Compute(int w, int h) {
+    if (g_cfg.horizontal) return {0, 0, w, h / 2, 0, h / 2, w, h - h / 2};
+    return {0, 0, w / 2, h, w / 2, 0, w - w / 2, h};
+}
+
+void Resize(BYTE* vp, DWORD flags, int w, int h) {
+    reinterpret_cast<void(__fastcall*)(void*, void*, DWORD, int, int)>(VF(vp, VF_VpResize))(vp, nullptr, flags, w, h);
+}
+
+bool IsFull(BYTE* vp) { return reinterpret_cast<ThisIntFn>(VF(vp, VF_VpIsFull))(vp, nullptr) != 0; }
+
+bool g_menuHorizontal = false;
+
+void SetMenuWidthPatch() {
+    bool want = g_cfg.horizontal;
+    if (want == g_menuHorizontal) return;
+    if (!CheckBytes(SITE_MenuWidth, want ? "D1 66 04" : "D1 66 08")) return;
+    const BYTE b[3] = {0xD1, 0x66, static_cast<BYTE>(want ? 0x08 : 0x04)};
+    if (WriteCodeAtomic(SITE_MenuWidth, b, 3)) {
+        g_menuHorizontal = want;
+        Log("Split menu size: %s doubled", want ? "height" : "width");
+    }
+}
+
+void ApplySplit(BYTE* e, BYTE* v1, const char* why) {
+    BYTE* cl = PTR(e, E_Client);
+    BYTE* v2 = Vp2(e);
+    if (!v2) {
+        v2 = reinterpret_cast<BYTE*(__fastcall*)(void*, void*, DWORD)>(VF(cl, CL_NewViewport))(cl, nullptr, 0);
+        if (!v2) {
+            Log("Could not create the second viewport");
+            return;
+        }
+        R32(e, E_Vp2) = reinterpret_cast<DWORD>(v2);
+        reinterpret_cast<void(__fastcall*)(void*, void*, const char*)>(FN_StrAssign)(v2 + 0x8C, nullptr, "");
+        R32(v2, 0x80) = 0;
+        R32(v2, VP_OrgX) = R32(v2, VP_OrgY) = R32(v2, VP_SizeX) = R32(v2, VP_SizeY) = 0;
+        R32(v2, 0x2A4) = 1;
+        reinterpret_cast<ThisVoidFn>(VF(v2, VF_VpInit2))(v2, nullptr);
+        Log("Second viewport %p created", v2);
+    }
+    int w, h;
+    FullSize(v1, &w, &h);
+    Rects r = Compute(w, h);
+    R32(v1, VP_FullX) = R32(v2, VP_FullX) = static_cast<DWORD>(w);
+    R32(v1, VP_FullY) = R32(v2, VP_FullY) = static_cast<DWORD>(h);
+    R32(v1, VP_OrgX) = static_cast<DWORD>(r.x1);
+    R32(v1, VP_OrgY) = static_cast<DWORD>(r.y1);
+    R32(v2, VP_OrgX) = static_cast<DWORD>(r.x2);
+    R32(v2, VP_OrgY) = static_cast<DWORD>(r.y2);
+    Resize(v2, 0x30, r.w2, r.h2);
+    Resize(v1, (IsFull(v1) ? 1u : 0u) | 0x30, r.w1, r.h1);
+    g_splitApplied = true;
+    g_relayout = false;
+    Log("Layout (%s): %s %dx%d -> P1 %d,%d %dx%d, P2 %d,%d %dx%d", why, g_cfg.horizontal ? "top/bottom" : "side by side",
+        w, h, r.x1, r.y1, r.w1, r.h1, r.x2, r.y2, r.w2, r.h2);
+}
+
+void ApplySingle(BYTE* e, BYTE* v1) {
+    BYTE* cl = PTR(e, E_Client);
+    bool had2 = Vp2(e) != nullptr;
+    if (had2) {
+        reinterpret_cast<int(__fastcall*)(void*, void*, void*)>(FN_ArrayRemove)(cl + CL_Viewports, nullptr, e + E_Vp2);
+        R32(e, E_Vp2) = 0;
+    }
+    if (!had2 && !g_splitApplied) return;
+    int w, h;
+    FullSize(v1, &w, &h);
+    R32(v1, VP_OrgX) = R32(v1, VP_OrgY) = 0;
+    reinterpret_cast<void(__fastcall*)(void*, void*, int, int, DWORD, int)>(FN_Resize)(v1, nullptr, w, h, IsFull(v1) ? 1u : 0u, -1);
+    g_splitApplied = false;
+    Log("Layout: single viewport %dx%d", w, h);
+}
+
+// Window or resolution changed while split: lay out again from the new size.
+void EnsureLayout(BYTE* e, BYTE* v1, BYTE* v2) {
+    DWORD now = GetTickCount();
+    if (!g_relayout && now - g_lastLayoutTick < 250) return;
+    g_lastLayoutTick = now;
+    int w, h;
+    FullSize(v1, &w, &h);
+    Rects r = Compute(w, h);
+    if (g_relayout || static_cast<int>(U32(v1, VP_SizeX)) != r.w1 || static_cast<int>(U32(v1, VP_SizeY)) != r.h1 ||
+        static_cast<int>(U32(v2, VP_SizeX)) != r.w2 || static_cast<int>(U32(v2, VP_SizeY)) != r.h2 ||
+        static_cast<int>(U32(v2, VP_OrgX)) != r.x2 || static_cast<int>(U32(v2, VP_OrgY)) != r.y2)
+        ApplySplit(e, v1, "size changed");
+}
+
+using LayoutFn = void(__fastcall*)(void*, void*);
+LayoutFn g_origLayout = nullptr;
+
+void __fastcall Hook_Layout(BYTE* e, void* edx) {
+    if (!g_installed) return g_origLayout(e, edx);
+    __try {
+        BYTE* v1 = Vp1(e);
+        if (!v1) return;
+        SetMenuWidthPatch();
+        if (SplitFlag(e)) ApplySplit(e, v1, "map load");
+        else ApplySingle(e, v1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("Layout faulted (%08lX)", GetExceptionCode());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Split URL flag at LoadMap: kept for co-op maps loaded during a session
+// ---------------------------------------------------------------------------------------------
+using HasOptFn = int(__fastcall*)(void*, void*, const char*);
+HasOptFn g_origHasOpt = nullptr;
+
+int __fastcall Hook_HasSplit(BYTE* url, void* edx, const char* opt) {
+    int r = g_origHasOpt(url, edx, opt);
+    if (!g_installed || !g_session) return r;
+    __try {
+        bool entry = reinterpret_cast<ThisIntFn>(FN_IsEntryUrl)(url, nullptr) != 0;
+        if (entry) return r;
+        int mode = SessionMode();
+        if (Net()) {
+            g_endPending = true;
+            return r;
+        }
+        if (mode == 0) {
+            Log("Story map during a split session: loaded without split");
+            g_endPending = true;
+            return 0;
+        }
+        if (!r) {
+            Log("Split kept for this map (mode %d)", mode);
+            return 1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return r;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pre-game menu commands
+// ---------------------------------------------------------------------------------------------
+using CmdFn = int(__fastcall*)(void*, void*, const char*, const char*, int);
+CmdFn g_origCmd = nullptr;
+
+void LogCmd(const char* cmd, const char* args) {
+    if (!g_cfg.logMenu || g_menuLines >= 3000) return;
+    ++g_menuLines;
+    __try {
+        Log("Menu: %.60s %.80s", cmd ? cmd : "", args ? args : "");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+int __fastcall Hook_Command(BYTE* mgr, void* edx, const char* cmd, const char* args, int x) {
+    if (!g_installed) return g_origCmd(mgr, edx, cmd, args, x);
+    if (g_session || g_cfg.logMenu) LogCmd(cmd, args);
+    // A new pre-game manager (back from a split match): it starts with the split flags clear.
+    if (mgr != g_mgr) {
+        g_mgr = mgr;
+        if (g_session && !R32(mgr, MGR_Split) && !R32(mgr, MGR_Solo)) {
+            R32(mgr, MGR_Split) = R32(mgr, MGR_Solo) = 1;
+            Log("New menu manager %p: split flags restored", mgr);
+        }
+    }
+    int res = g_origCmd(mgr, edx, cmd, args, x);
+    __try {
+        bool on = R32(mgr, MGR_Split) && R32(mgr, MGR_Solo);
+        BYTE* e = Engine();
+        if (e && g_enabled && on && !g_session) StartSession(e);
+        else if (e && g_session && !R32(mgr, MGR_Split)) EndSession(e, "menu");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("Session update faulted (%08lX)", GetExceptionCode());
+    }
+    return res;
+}
+
+// GetConnectionTypes without PLAYERMATCH: add id 2 "SplitScreen" after FindMatch / PlayWithFriends.
+static_assert(sizeof(FStr) >= 0x14, "FString");
+}  // namespace
+
+static void __cdecl AddSplitType(BYTE* ebp) {
+    if (!g_installed || !g_enabled || Net()) return;
+    __try {
+        if (*reinterpret_cast<int*>(ebp + 0x7C) != 0) return;  // PLAYERMATCH=
+        using LocFn = const wchar_t*(__cdecl*)(const wchar_t*, const wchar_t*, const char*, int, int);
+        const wchar_t* label = reinterpret_cast<LocFn>(FN_Localize)(L"CONNECTIONTYPE", L"SplitScreen", "Localization\\Menus", 0, 0);
+        FStr s{};
+        reinterpret_cast<void(__fastcall*)(void*, void*, const wchar_t*)>(FN_StrCtorW)(&s, nullptr, label ? label : L"SPLIT SCREEN");
+        reinterpret_cast<int(__fastcall*)(void*, void*, void*)>(FN_StrArrayAdd)(ebp + 0x44, nullptr, &s);
+        reinterpret_cast<ThisVoidFn>(FN_StrEmpty)(&s, nullptr);
+        const DWORD id = 2, avail = 1;
+        reinterpret_cast<void(__fastcall*)(void*, void*, const DWORD*)>(FN_ArrayAdd)(ebp + 0x04, nullptr, &id);
+        reinterpret_cast<void(__fastcall*)(void*, void*, const DWORD*)>(FN_ArrayAdd)(ebp + 0x34, nullptr, &avail);
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Log("Connection type SplitScreen (id 2) added");
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("Adding the SplitScreen connection type faulted (%08lX)", GetExceptionCode());
+    }
+}
+
+__declspec(naked) static void Stub_ConnTypes() {
+    __asm {
+        pushad
+        push ebp
+        call AddSplitType
+        add esp, 4
+        popad
+        push 0x011ADAD4
+        jmp dword ptr [s_connBack]
+    }
+}
+
+// Pad gate 0x8F0009 (ecx = viewport). The callers keep the pad slot / device in edx: only eax may change.
+__declspec(naked) static void Stub_PadGate() {
+    __asm {
+        cmp byte ptr [s_gate], 0
+        je orig
+        movzx eax, byte ptr [s_focus]
+        ret
+    orig:
+        xor eax, eax
+        cmp dword ptr [ecx + 0x414], eax
+        je done
+        cmp dword ptr ds:[0x01430E4C], eax
+        je done
+        cmp dword ptr [ecx + 0x388], eax
+        jne one
+        cmp dword ptr ds:[0x013A217C], eax
+        je done
+    one:
+        xor eax, eax
+        inc eax
+    done:
+        ret
+    }
+}
+
+namespace {
+
+// ---------------------------------------------------------------------------------------------
+// XInput (IAT)
+// ---------------------------------------------------------------------------------------------
+struct XPad {
+    WORD buttons;
+    BYTE lt, rt;
+    SHORT lx, ly, rx, ry;
+};
+struct XState {
+    DWORD packet;
+    XPad pad;
+};
+using XGetFn = DWORD(WINAPI*)(DWORD, XState*);
+using XSetFn = DWORD(WINAPI*)(DWORD, void*);
+XGetFn g_realGet = nullptr;
+XSetFn g_realSet = nullptr;
+HWND g_postWnd = nullptr;
+
+void PostEsc() {
+    if (!g_postWnd) return;
+    PostMessageA(g_postWnd, WM_KEYDOWN, VK_ESCAPE, 0x00010001);
+    PostMessageA(g_postWnd, WM_KEYUP, VK_ESCAPE, 0xC0010001);
+    Log("Player 2 START: pause");
+}
+
+DWORD WINAPI Hook_XGetState(DWORD idx, XState* s) {
+    if (!s_gate || idx > 1) return g_realGet(idx, s);
+    int phys = g_cfg.pad[idx];
+    if (phys < 0) {
+        if (s) memset(s, 0, sizeof(*s));
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
+    DWORD r = g_realGet(static_cast<DWORD>(phys), s);
+    if (idx == 1 && g_inGame && g_cfg.p2Pause && s) {
+        bool start = r == ERROR_SUCCESS && (s->pad.buttons & XB_Start);
+        if (start && !g_p2StartPrev) PostEsc();
+        g_p2StartPrev = start;
+        s->pad.buttons &= static_cast<WORD>(~XB_Start);
+    }
+    return r;
+}
+
+DWORD WINAPI Hook_XSetState(DWORD idx, void* v) {
+    int role = g_rumbleRole;
+    if (role < 0) return g_realSet(idx, v);
+    int phys = g_cfg.pad[role];
+    return phys < 0 ? ERROR_SUCCESS : g_realSet(static_cast<DWORD>(phys), v);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Viewport input hooks
+// ---------------------------------------------------------------------------------------------
+constexpr int kPass = -1, kIdle = -2;
+
+// The player an input belongs to: 0 / 1, kIdle (the lobby's second input during a match) or kPass.
+int RoleOf(BYTE* e, BYTE* vp, BYTE* in, bool* game) {
+    BYTE* v1 = Vp1(e);
+    BYTE* v2 = Vp2(e);
+    *game = SplitFlag(e) && v2;
+    if (vp == v2 && v2) return 1;
+    if (vp != v1) return kPass;
+    if (in && in == PTR(v1, VP_Input2)) return *game ? kIdle : 1;
+    return 0;
+}
+
+using ReadFn = void(__fastcall*)(void*, void*, int, void*, double);
+ReadFn g_origRead = nullptr;
+bool g_wasActive = false;
+
+void __fastcall Hook_ReadInput(BYTE* vp, void* edx, int a, BYTE* in, double t) {
+    BYTE* e = nullptr;
+    int role = kPass;
+    bool game = false;
+    __try {
+        e = Engine();
+        if (g_endPending && e) EndSession(e, "map");
+        bool act = Active(e);
+        if (!act && g_wasActive && e) {
+            RestoreTables();
+            if (BYTE* v1 = Vp1(e)) SetId(PTR(v1, VP_Input), -1);
+            g_inGame = false;
+        }
+        g_wasActive = act;
+        if (act) {
+            role = RoleOf(e, vp, in, &game);
+            if (role != kPass) {
+                if (game != g_inGame) {
+                    g_inGame = game;
+                    Log(game ? "Split match: both viewports active" : "Split lobby");
+                }
+                if (role == kIdle) return;
+                BYTE* v1 = Vp1(e);
+                g_postWnd = GameWindow(v1);
+                if (game && role == 0) EnsureLayout(e, v1, Vp2(e));
+                SetId(in, role);
+                PrepTables(role);
+                s_focus = GameIsForeground() ? 1 : 0;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        role = kPass;
+    }
+    if (role < 0) return g_origRead(vp, edx, a, in, t);
+    s_gate = 1;
+    g_origRead(vp, edx, a, in, t);
+    s_gate = 0;
+}
+
+using RumbleFn = void(__fastcall*)(void*, void*, float, float, int);
+RumbleFn g_origRumble = nullptr;
+
+void __fastcall Hook_Rumble(BYTE* vp, void* edx, float l, float r, int force) {
+    int role = -1;
+    __try {
+        BYTE* e = Engine();
+        if (Active(e)) {
+            bool game;
+            role = RoleOf(e, vp, nullptr, &game);
+            if (role < 0) role = -1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        role = -1;
+    }
+    g_rumbleRole = role;
+    g_origRumble(vp, edx, l, r, force);
+    g_rumbleRole = -1;
+}
+
+using AssignFn = int(__fastcall*)(void*, void*, BYTE*);
+AssignFn g_origAssign = nullptr;
+
+// Only reached for an input with id -1: the game would give it the main pad.
+int __fastcall Hook_AssignPad(BYTE* vp, void* edx, BYTE* in) {
+    __try {
+        BYTE* e = Engine();
+        if (Active(e)) {
+            bool game;
+            int role = RoleOf(e, vp, in, &game);
+            if (role == kIdle) return -1;
+            if (role >= 0) {
+                SetId(in, role);
+                return role;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return g_origAssign(vp, edx, in);
+}
+
+using DIPollFn = int(__fastcall*)(void*, void*, void*, int);
+DIPollFn g_origDIPoll = nullptr;
+
+// DirectInput poll of an XInput pad: split players read XInput only, and slot 1 may have no device.
+int __fastcall Hook_DIPoll(void* vp, void* edx, void* state, int id) {
+    if (s_gate) return 1;
+    return g_origDIPoll(vp, edx, state, id);
+}
+
+// ---------------------------------------------------------------------------------------------
+// FOV multiplier
+// ---------------------------------------------------------------------------------------------
+using FovFn = float(__fastcall*)(void*, void*);
+FovFn g_origFov = nullptr;
+
+float __fastcall Hook_SplitFov(BYTE* cam, void* edx) {
+    float v = g_origFov(cam, edx);
+    __try {
+        BYTE* e = Engine();
+        if (!g_installed || !e || !SplitFlag(e) || U32(cam, CAM_NoSplitFov)) return v;
+        if (g_cfg.fov > 0.f) return g_cfg.fov;
+        if (g_cfg.horizontal) return v / 0.7f;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return v;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Install
+// ---------------------------------------------------------------------------------------------
+bool ExeOk() {
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(0x400000);
+    if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(dos)) return false;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(0x400000 + dos->e_lfanew);
+    return nt->FileHeader.TimeDateStamp == kTimestamp && nt->OptionalHeader.SizeOfImage == kImageSize;
+}
+
+// IAT slot of an import by ordinal.
+bool IatIsOrdinal(DWORD slot, const char* dll, WORD ordinal) {
+    BYTE* exe = reinterpret_cast<BYTE*>(0x400000);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(exe + reinterpret_cast<IMAGE_DOS_HEADER*>(exe)->e_lfanew);
+    auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    for (auto* d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(exe + dir.VirtualAddress); d->Name; ++d) {
+        if (_stricmp(reinterpret_cast<char*>(exe + d->Name), dll) != 0 || !d->OriginalFirstThunk) continue;
+        auto* names = reinterpret_cast<IMAGE_THUNK_DATA*>(exe + d->OriginalFirstThunk);
+        auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(exe + d->FirstThunk);
+        for (; names->u1.AddressOfData; ++names, ++slots)
+            if (reinterpret_cast<DWORD>(&slots->u1.Function) == slot)
+                return IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal) && IMAGE_ORDINAL(names->u1.Ordinal) == ordinal;
+    }
+    return false;
+}
+
+void* SwapIat(DWORD slot, void* fn) {
+    void** p = reinterpret_cast<void**>(slot);
+    DWORD old;
+    if (!VirtualProtect(p, 4, PAGE_READWRITE, &old)) return nullptr;
+    void* prev = *p;
+    *p = fn;
+    VirtualProtect(p, 4, old, &old);
+    return prev;
+}
+
+bool CallIs(DWORD site, DWORD target) { return *reinterpret_cast<BYTE*>(site) == 0xE8 && CallTarget(site) == target; }
+
+bool RedirectCall(DWORD site, const void* fn) {
+    BYTE b[5] = {0xE8};
+    *reinterpret_cast<DWORD*>(b + 1) = reinterpret_cast<DWORD>(fn) - (site + 5);
+    return WriteCode(site, b, 5);
+}
+
+bool WriteJmp(DWORD at, const void* fn) {
+    BYTE b[5] = {0xE9};
+    *reinterpret_cast<DWORD*>(b + 1) = reinterpret_cast<DWORD>(fn) - (at + 5);
+    return WriteCode(at, b, 5);
+}
+
+bool SlotIs(DWORD vt, DWORD slot, DWORD fn) { return U32(reinterpret_cast<void*>(vt), slot) == fn; }
+
+void Install() {
+    struct Check {
+        bool ok;
+        const char* what;
+    };
+    const Check core[] = {
+        {SlotIs(VT_PreGameMgr, SLOT_Command, FN_Command) && CheckBytes(FN_Command, "55 8D 6C 24 94 81 EC 20 02 00 00 53"),
+         "pre-game command handler"},
+        {SlotIs(VT_WinViewport, SLOT_ReadInput, FN_ReadInput) && CheckBytes(FN_ReadInput, "55 8D AC 24 30 FD FF FF 81 EC 50 03 00 00"),
+         "ReadInput"},
+        {SlotIs(VT_WinViewport, SLOT_Rumble, FN_Rumble) && CheckBytes(FN_Rumble, "55 8B EC 56 8B F1 33 D2 39 96 88 03 00 00"),
+         "rumble"},
+        {SlotIs(VT_WinViewport, SLOT_AssignPad, FN_AssignPad) && CheckBytes(FN_AssignPad, "8B 4C 24 04 8B 01 56 0F B6 35 1A 0E 43 01"),
+         "main pad assign"},
+        {CheckBytes(FN_PadGate, "33 C0 39 81 14 04 00 00 74 1B 39 05 4C 0E 43 01 74 13 39 81 88 03 00 00 75 08 39 05 7C 21 3A 01 74 03 33 C0 40 C3"),
+         "pad gate"},
+        {CallIs(CALL_DIPoll, FN_DIPoll), "DirectInput poll call"},
+        {CallIs(CALL_Layout, FN_Layout) && CheckBytes(FN_Layout, "55 8B EC 83 EC 10 53 56 8B F1 8B 46 44 33 DB 3B C3 57 0F 84"),
+         "layout call"},
+        {CallIs(CALL_HasSplit, FN_HasOption) && CheckBytes(CALL_HasSplit - 7, "68 A0 79 0B 01 8B CF") &&
+             CheckBytes(FN_IsEntryUrl, "55 8B EC 83 EC 3C 56 8B F1 68 F8 FC 42 01"),
+         "LoadMap split option"},
+        {CheckBytes(FN_SessionGetInt, "8B 41 28 85 C0 74 18 8B 40 5C 8B 4C 24 04"), "Session::GetInt"},
+        {CheckBytes(FN_ConstructObject, "55 8B EC 56 8B 75 08 57") && CheckBytes(FN_TransientPkg, "A1 54 7F 40 01 C3") &&
+             CheckBytes(0x0084AC4D, "89 43 54 FF 35 D8 5E 26 01"),
+         "UInput construction"},
+        {CheckBytes(FN_GetProfile, "8B 54 24 04 33 C0 83 FA 03 77 07 8B 84 91 A8 00 00 00 C2 04 00") &&
+             U32(reinterpret_cast<void*>(0x00F3BD9C), VF_SignIn) == 0x00414EE5,
+         "profile manager"},
+        {IatIsOrdinal(IAT_XGetState, "XINPUT1_3.dll", 2) && IatIsOrdinal(IAT_XSetState, "XINPUT1_3.dll", 3), "XInput imports"},
+        {CheckBytes(0x008F0B7A, "8B CE E8 88 F4 FF FF 85 C0") && CheckBytes(0x008F108E, "8B CE E8 74 EF FF FF 85 C0 0F 84"),
+         "pad gate callers"},
+    };
+    bool all = true;
+    for (const Check& c : core)
+        if (!c.ok) {
+            Log("Unexpected code: %s; nothing installed", c.what);
+            all = false;
+        }
+    if (!all) return;
+
+    g_origCmd = reinterpret_cast<CmdFn>(FN_Command);
+    g_origRead = reinterpret_cast<ReadFn>(FN_ReadInput);
+    g_origRumble = reinterpret_cast<RumbleFn>(FN_Rumble);
+    g_origAssign = reinterpret_cast<AssignFn>(FN_AssignPad);
+    g_origDIPoll = reinterpret_cast<DIPollFn>(FN_DIPoll);
+    g_origLayout = reinterpret_cast<LayoutFn>(FN_Layout);
+    g_origHasOpt = reinterpret_cast<HasOptFn>(FN_HasOption);
+    g_realGet = reinterpret_cast<XGetFn>(SwapIat(IAT_XGetState, reinterpret_cast<void*>(&Hook_XGetState)));
+    g_realSet = reinterpret_cast<XSetFn>(SwapIat(IAT_XSetState, reinterpret_cast<void*>(&Hook_XSetState)));
+    if (!g_realGet || !g_realSet) {
+        Log("XInput IAT patch failed; nothing else installed");
+        return;
+    }
+    bool ok = PatchSlot(VT_PreGameMgr, SLOT_Command, reinterpret_cast<void*>(&Hook_Command)) &&
+              PatchSlot(VT_WinViewport, SLOT_ReadInput, reinterpret_cast<void*>(&Hook_ReadInput)) &&
+              PatchSlot(VT_WinViewport, SLOT_Rumble, reinterpret_cast<void*>(&Hook_Rumble)) &&
+              PatchSlot(VT_WinViewport, SLOT_AssignPad, reinterpret_cast<void*>(&Hook_AssignPad)) &&
+              RedirectCall(CALL_DIPoll, reinterpret_cast<void*>(&Hook_DIPoll)) &&
+              RedirectCall(CALL_Layout, reinterpret_cast<void*>(&Hook_Layout)) &&
+              RedirectCall(CALL_HasSplit, reinterpret_cast<void*>(&Hook_HasSplit)) &&
+              WriteJmp(FN_PadGate, reinterpret_cast<void*>(&Stub_PadGate));
+    g_installed = ok;
+    Log(ok ? "Core hooks installed (menu commands, input, rumble, pads, gate, layout, split URL)" : "A core patch failed");
+    if (!ok) return;
+
+    if (CheckBytes(SITE_ConnTypes, "68 D4 DA 1A 01 8D 4D 1C E8") && WriteJmp(SITE_ConnTypes, reinterpret_cast<void*>(&Stub_ConnTypes)))
+        Log("Menu entry hook installed (GetConnectionTypes)");
+    else
+        Log("GetConnectionTypes differs; no SPLIT SCREEN menu entry");
+
+    if (CallIs(CALL_Fov1, FN_SplitFov) && CallIs(CALL_Fov2, FN_SplitFov) &&
+        CheckBytes(FN_SplitFov, "55 8B EC 51 56 8B F1 E8")) {
+        g_origFov = reinterpret_cast<FovFn>(FN_SplitFov);
+        if (RedirectCall(CALL_Fov1, reinterpret_cast<void*>(&Hook_SplitFov)) &&
+            RedirectCall(CALL_Fov2, reinterpret_cast<void*>(&Hook_SplitFov)))
+            Log("FOV multiplier hook installed");
+    } else {
+        Log("Split FOV code differs; FOVMultiplier ignored");
+    }
+    if (!CheckBytes(SITE_MenuWidth, "D1 66 04")) Log("Menu width code differs; top/bottom menus keep double width");
+}
+
+// Fusion Fix's own split screen: its ASI is present and its INI has [SPLITSCREEN] Enable != 0.
+bool FusionSplitActive() {
+    char asi[MAX_PATH], ini[MAX_PATH];
+    snprintf(asi, sizeof(asi), "%s\\SplinterCellConviction.FusionFix.asi", g_dir);
+    snprintf(ini, sizeof(ini), "%s\\SplinterCellConviction.FusionFix.ini", g_dir);
+    if (GetFileAttributesA(asi) == INVALID_FILE_ATTRIBUTES) return false;
+    return GetPrivateProfileIntA("SPLITSCREEN", "Enable", 0, ini) != 0;
+}
+
+}  // namespace
+
+// Re-reads the INI (Conviction.Sync, game thread). Layout, pads, profile name, pause and FOV apply live:
+// a new layout at once in a split match, a new profile name at the next session. Enabled needs a restart.
+extern "C" __declspec(dllexport) int __cdecl ConvictionReload() {
+    bool wasHorizontal = g_cfg.horizontal;
+    LoadCfg(true);
+    if (g_cfg.horizontal != wasHorizontal) {
+        g_relayout = true;
+        if (g_installed) SetMenuWidthPatch();
+    }
+    return 1;
+}
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+    if (reason != DLL_PROCESS_ATTACH) return TRUE;
+    DisableThreadLibraryCalls(module);
+    GetModuleFileNameA(module, g_dir, MAX_PATH);
+    if (char* slash = strrchr(g_dir, '\\')) *slash = '\0';
+    snprintf(g_ini, sizeof(g_ini), "%s\\ConvictionSplitscreen.ini", g_dir);
+    if (!scc::IsGameProcess()) return TRUE;
+    scc::g_pid = GetCurrentProcessId();
+    if (GetPrivateProfileIntA("Splitscreen", "Log", 1, g_ini) != 0) g_log = OpenLog(g_dir, "ConvictionSplitscreen");
+    Log("ConvictionSplitscreen loaded");
+    g_enabled = GetPrivateProfileIntA("Splitscreen", "Enabled", 1, g_ini) != 0;
+    LoadCfg(true);
+    if (!g_enabled) {
+        Log("Enabled=0: nothing installed");
+        return TRUE;
+    }
+    if (FusionSplitActive()) {
+        g_stepAside = true;
+        Log("Fusion Fix split screen is enabled ([SPLITSCREEN] Enable): this mod steps aside");
+        return TRUE;
+    }
+    if (!ExeOk()) {
+        Log("Not retail Conviction_game.exe 1.04; nothing installed");
+        return TRUE;
+    }
+    Install();
+    return TRUE;
+}
