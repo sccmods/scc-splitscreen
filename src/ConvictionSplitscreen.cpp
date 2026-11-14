@@ -16,7 +16,14 @@
 //
 // Layout: the game's halving (0x798577) is replaced by an absolute layout from the window client size,
 // side by side or top / bottom, re-applied when the window size changes. FOV multiplier and the menu
-// width doubling follow the layout. The split URL flag is kept for co-op maps loaded during a session.
+// width doubling follow the layout; the Flash size is set back to the whole client after every resize.
+// The split URL flag is kept for co-op maps loaded during a session.
+//
+// HUD: side by side keeps the game's split HUD movies. Top / bottom loads the full-screen co-op HUD for
+// both players instead (the split movies draw a divider down the middle) and moves its clips into each
+// player's half: anchored left / centre / right, scaled to fit. Markers are left alone (they are placed
+// in screen space). Prompt width arrays are cleared before the game refills them. Prompt glyphs follow
+// each player's device (player 2 always a pad).
 //
 // Offline only: nothing acts while the net flag 0x142DFC4 is set. Steps aside if another installed mod's
 // split screen is on. Every site is checked against its bytes first.
@@ -28,6 +35,8 @@
 #include <string.h>
 #include <stdarg.h>
 #include <share.h>
+#include <math.h>
+#include <ctype.h>
 #include "scc.h"
 
 using scc::g_log;
@@ -91,6 +100,13 @@ constexpr DWORD CALL_Fov1 = 0x005B3312, CALL_Fov2 = 0x005BA3F4, FN_SplitFov = 0x
 constexpr DWORD SITE_ConnTypes = 0x00D7E83C;
 constexpr DWORD SITE_MenuWidth = 0x00858E1D;     // shl dword ptr [esi+4],1 (menu width x2 in split)
 constexpr DWORD IAT_XGetState = 0x00F29B20, IAT_XSetState = 0x00F29B24;
+constexpr DWORD FN_FlashLock = 0x0085830D, FN_FlashUnlock = 0x00858342, FN_FlashRefit = 0x008590E2;
+constexpr DWORD CALL_VpLoop = 0x00858F12, CALL_VpOne = 0x00858FB8, FN_GViewport = 0x00858264;
+constexpr DWORD SITE_HudPath1 = 0x00D838D1, SITE_HudPath2 = 0x00D83915;  // push of the split HUD movie paths
+constexpr DWORD STR_HudSplit1 = 0x011AED88, STR_HudSplit2 = 0x011AED6C, STR_HudMulti = 0x011AEDA4;
+constexpr DWORD SITE_PromptWidths = 0x00DA3E2D, BACK_PromptWidths = 0x00DA3E32;
+constexpr DWORD FN_ProfileSettings = 0x00790FEE;  // thiscall(pm): player 1's settings, +0x10 use controller
+constexpr DWORD VT_MainHud = 0x011B42D4;
 
 constexpr DWORD G_PadIsXInput = 0x01430E34;      // DWORD[2]
 constexpr DWORD G_PadDevice = 0x01430E28;        // IDirectInputDevice8*[2]
@@ -109,6 +125,11 @@ constexpr DWORD VF_SignIn = 0x14;
 constexpr DWORD PM_Slot1 = 0x230, PM_Slot2 = 0x234;
 constexpr DWORD MGR_Split = 0x2F8, MGR_Solo = 0x300;
 constexpr DWORD CAM_NoSplitFov = 0x25AD8;
+constexpr DWORD E_FlashMgr = 0x58, VP_FlashMgr = 0x7C, FM_W = 4, FM_H = 8;
+constexpr DWORD HUD_IsP2 = 0x90, HUD_Split = 0x94, HUD_Vp = 0xBC, EL_Hud = 0x38;
+constexpr DWORD MV_Path = 0x04, MV_View = 0x28, MV_Owners = 0x58;
+constexpr DWORD GFX_SetVar = 0x2C, GFX_GetVar = 0x30;
+constexpr DWORD PS_UseController = 0x10;
 
 constexpr WORD XB_Start = 0x0010;
 
@@ -119,7 +140,6 @@ inline DWORD U32(const void* p, DWORD off) { return *reinterpret_cast<const DWOR
 inline BYTE* PTR(const void* p, DWORD off) { return reinterpret_cast<BYTE*>(U32(p, off)); }
 inline DWORD& R32(void* p, DWORD off) { return *reinterpret_cast<DWORD*>(static_cast<BYTE*>(p) + off); }
 inline void* VF(const void* obj, DWORD off) { return reinterpret_cast<void*>(U32(PTR(obj, 0), off)); }
-DWORD CallTarget(DWORD site) { return site + 5 + *reinterpret_cast<int*>(site + 1); }
 
 struct FStr {  // FString (0x14 bytes); padded
     DWORD d[8];
@@ -220,7 +240,6 @@ DWORD g_savedXI[2];
 BYTE g_savedAcq[2];
 bool g_relayout = false;
 bool g_splitApplied = false;  // our layout shrank vp1
-DWORD g_lastLayoutTick = 0;
 volatile int g_rumbleRole = -1;
 bool g_p2StartPrev = false;
 int g_menuLines = 0;
@@ -354,6 +373,36 @@ void Resize(BYTE* vp, DWORD flags, int w, int h) {
 
 bool IsFull(BYTE* vp) { return reinterpret_cast<ThisIntFn>(VF(vp, VF_VpIsFull))(vp, nullptr) != 0; }
 
+// A viewport resize sets the Flash size to that viewport's own size; split HUDs are laid out on the whole
+// client (0x858DCD doubles one side), so put that back and refit the movies.
+bool g_flashOk = false;
+void FitFlash(BYTE* e, BYTE* v1, int w, int h) {
+    if (!g_flashOk) return;
+    BYTE* m = PTR(v1, VP_FlashMgr);
+    if (!m) m = PTR(e, E_FlashMgr);
+    if (!m) return;
+    reinterpret_cast<int(__fastcall*)(void*, void*, int)>(FN_FlashLock)(m, nullptr, 1);
+    R32(m, FM_W) = static_cast<DWORD>(w);
+    R32(m, FM_H) = static_cast<DWORD>(h);
+    reinterpret_cast<ThisVoidFn>(FN_FlashRefit)(m, nullptr);
+    reinterpret_cast<ThisVoidFn>(FN_FlashUnlock)(m, nullptr);
+}
+
+// Top / bottom: both split HUD objects load the full-screen co-op movie (read at HUD creation).
+bool g_hudPathsOk = false;
+bool g_hudMulti = false;
+void SetHudPaths() {
+    bool want = g_cfg.horizontal;
+    if (!g_hudPathsOk || want == g_hudMulti) return;
+    BYTE a[5] = {0x68}, b[5] = {0x68};
+    *reinterpret_cast<DWORD*>(a + 1) = want ? STR_HudMulti : STR_HudSplit1;
+    *reinterpret_cast<DWORD*>(b + 1) = want ? STR_HudMulti : STR_HudSplit2;
+    if (WriteCodeAtomic(SITE_HudPath1, a, 5) && WriteCodeAtomic(SITE_HudPath2, b, 5)) {
+        g_hudMulti = want;
+        Log("Split HUD movies: %s (from the next map)", want ? "full-screen co-op HUD, moved per player" : "the game's split HUDs");
+    }
+}
+
 bool g_menuHorizontal = false;
 
 void SetMenuWidthPatch() {
@@ -395,6 +444,7 @@ void ApplySplit(BYTE* e, BYTE* v1, const char* why) {
     R32(v2, VP_OrgY) = static_cast<DWORD>(r.y2);
     Resize(v2, 0x30, r.w2, r.h2);
     Resize(v1, (IsFull(v1) ? 1u : 0u) | 0x30, r.w1, r.h1);
+    FitFlash(e, v1, w, h);
     g_splitApplied = true;
     g_relayout = false;
     Log("Layout (%s): %s %dx%d -> P1 %d,%d %dx%d, P2 %d,%d %dx%d", why, g_cfg.horizontal ? "top/bottom" : "side by side",
@@ -413,15 +463,13 @@ void ApplySingle(BYTE* e, BYTE* v1) {
     FullSize(v1, &w, &h);
     R32(v1, VP_OrgX) = R32(v1, VP_OrgY) = 0;
     reinterpret_cast<void(__fastcall*)(void*, void*, int, int, DWORD, int)>(FN_Resize)(v1, nullptr, w, h, IsFull(v1) ? 1u : 0u, -1);
+    FitFlash(e, v1, w, h);
     g_splitApplied = false;
     Log("Layout: single viewport %dx%d", w, h);
 }
 
-// Window or resolution changed while split: lay out again from the new size.
+// Window or resolution changed while split: lay out again from the new size (checked on every read).
 void EnsureLayout(BYTE* e, BYTE* v1, BYTE* v2) {
-    DWORD now = GetTickCount();
-    if (!g_relayout && now - g_lastLayoutTick < 250) return;
-    g_lastLayoutTick = now;
     int w, h;
     FullSize(v1, &w, &h);
     Rects r = Compute(w, h);
@@ -440,6 +488,7 @@ void __fastcall Hook_Layout(BYTE* e, void* edx) {
         BYTE* v1 = Vp1(e);
         if (!v1) return;
         SetMenuWidthPatch();
+        SetHudPaths();
         if (SplitFlag(e)) ApplySplit(e, v1, "map load");
         else ApplySingle(e, v1);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -744,19 +793,350 @@ int __fastcall Hook_DIPoll(void* vp, void* edx, void* state, int id) {
 // FOV multiplier
 // ---------------------------------------------------------------------------------------------
 using FovFn = float(__fastcall*)(void*, void*);
-FovFn g_origFov = nullptr;
+FovFn g_nextFov1 = nullptr, g_nextFov2 = nullptr;
 
-float __fastcall Hook_SplitFov(BYTE* cam, void* edx) {
-    float v = g_origFov(cam, edx);
+float SplitFov(FovFn next, BYTE* cam, void* edx) {
+    float v = next(cam, edx);
     __try {
         BYTE* e = Engine();
         if (!g_installed || !e || !SplitFlag(e) || U32(cam, CAM_NoSplitFov)) return v;
         if (g_cfg.fov > 0.f) return g_cfg.fov;
-        if (g_cfg.horizontal) return v / 0.7f;
+        if (g_cfg.horizontal) return 1.0f;  // a top / bottom half is already wider than the full screen
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     return v;
 }
+float __fastcall Hook_SplitFov1(BYTE* cam, void* edx) { return SplitFov(g_nextFov1, cam, edx); }
+float __fastcall Hook_SplitFov2(BYTE* cam, void* edx) { return SplitFov(g_nextFov2, cam, edx); }
+
+// ---------------------------------------------------------------------------------------------
+// Top / bottom HUD: the full-screen co-op movie, moved into each player's half every frame
+// ---------------------------------------------------------------------------------------------
+struct GVal {
+    DWORD type;  // 3 = number; 0x13 asks GetVariable to convert to a number
+    DWORD pad;
+    double num;
+};
+using GetVarFn = bool(__fastcall*)(void*, void*, GVal*, const char*);
+using SetVarFn = bool(__fastcall*)(void*, void*, const char*, const GVal*, int);
+
+// GViewport: BufferWidth, BufferHeight, Left, Top, Width, Height, ...
+struct GViewport {
+    int bw, bh, left, top, width, height;
+};
+
+enum : signed char { kL = -1, kC = 0, kR = 1, kSide = 2, kFill = 3 };  // kSide: player 1 left, player 2 right
+struct HudClip {
+    const char* name;
+    signed char ax;
+};
+const HudClip kHud[] = {
+    {"SuppressionHalo", kFill}, {"HealthFeedback", kFill}, {"BlackFlash", kFill},
+    {"Turret", kC}, {"HudReticule", kC}, {"HudSubtitle", kC}, {"HudTimer", kC}, {"GodModeFeedback", kC},
+    {"InstructionMessage2", kC}, {"PECMain", kC}, {"LastStandMod", kC}, {"HunterMod", kC},
+    {"PiP_Bar", kL}, {"InstructionMessage", kL}, {"CameraInformation", kL},
+    {"CoopObjectives", kR}, {"Challenge", kR}, {"HUD_GameMessage", kR}, {"EMPHealthObjectives", kR},
+    {"Hacking", kR}, {"HUDBar", kR}, {"FaceOffMod", kR}, {"CosteReload", kR},
+    {"HudAButton", kSide}, {"HudBButton", kSide}, {"HudXButton", kSide}, {"HudYButton", kSide},
+    {"HudLBButton", kSide}, {"HudRBButton", kSide}, {"HudLTButton", kSide}, {"HudRTButton", kSide},
+    {"HudStartButton", kSide}, {"HudSelectButton", kSide}, {"HudDPadUpButton", kSide},
+    {"HudDPadDownButton", kSide}, {"HudDPadLeftButton", kSide}, {"HudDPadRightButton", kSide},
+    {"HudDPadLeftRightButton", kSide}, {"HudXHoldButton", kSide}, {"HudPressLTHButton", kSide},
+    {"HudPressRTHButton", kSide},
+};
+constexpr int kNumHud = sizeof(kHud) / sizeof(kHud[0]);
+const char* const kProps[4] = {"_x", "_y", "_xscale", "_yscale"};
+
+struct PropSt {
+    double orig, wrote;
+    bool have;
+};
+struct HudMovie {
+    BYTE* movie;
+    DWORD seen;  // tick of the last frame it was drawn
+    bool active;
+    BYTE skip[kNumHud];  // frames to wait before looking for a missing clip again
+    PropSt p[kNumHud][4];
+};
+HudMovie g_hm[4];
+
+HudMovie* HudState(BYTE* movie, bool make) {
+    DWORD now = GetTickCount();
+    for (HudMovie& m : g_hm)
+        if (m.movie == movie) {
+            m.seen = now;
+            return &m;
+        }
+    if (!make) return nullptr;
+    HudMovie* slot = &g_hm[0];  // a free one, else the one not drawn for longest (an earlier map's)
+    for (HudMovie& m : g_hm) {
+        if (!m.movie || !m.active) {
+            slot = &m;
+            break;
+        }
+        if (now - m.seen > now - slot->seen) slot = &m;
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->movie = movie;
+    slot->seen = now;
+    return slot;
+}
+
+// The game (or the movie) set a new value: take it as the new original.
+bool Track(void* view, const char* path, PropSt& st) {
+    GVal v{0x13, 0, 0.0};
+    if (!reinterpret_cast<GetVarFn>(VF(view, GFX_GetVar))(view, nullptr, &v, path) || (v.type & 0x0F) != 3) {
+        st.have = false;
+        return false;
+    }
+    if (!st.have || fabs(v.num - st.wrote) > 0.01) {
+        st.orig = st.wrote = v.num;
+        st.have = true;
+    }
+    return true;
+}
+
+void Put(void* view, const char* path, PropSt& st, double val) {
+    if (fabs(val - st.wrote) < 0.001) return;
+    GVal v{3, 0, val};
+    reinterpret_cast<SetVarFn>(VF(view, GFX_SetVar))(view, nullptr, path, &v, 1);
+    st.wrote = val;
+}
+
+void RestoreHud(void* view, HudMovie& hm) {
+    char path[64];
+    for (int c = 0; c < kNumHud; ++c)
+        for (int p = 0; p < 4; ++p)
+            if (hm.p[c][p].have) {
+                snprintf(path, sizeof(path), "_root.%s.%s", kHud[c].name, kProps[p]);
+                if (Track(view, path, hm.p[c][p])) Put(view, path, hm.p[c][p], hm.p[c][p].orig);
+            }
+    hm.active = false;
+}
+
+// The split HUD object a co-op HUD movie belongs to, or null.
+BYTE* SplitHudOf(BYTE* movie) {
+    const char* path = reinterpret_cast<const char*>(U32(movie, MV_Path));
+    if (!path) return nullptr;
+    char low[96];
+    size_t i = 0;
+    for (; path[i] && i < sizeof(low) - 1; ++i) low[i] = static_cast<char>(tolower(static_cast<unsigned char>(path[i])));
+    low[i] = 0;
+    if (!strstr(low, "hud_multi.")) return nullptr;
+    if (static_cast<int>(U32(movie, MV_Owners + 4)) <= 0) return nullptr;
+    BYTE* hud = PTR(PTR(movie, MV_Owners), 0);
+    return hud && U32(hud, 0) == VT_MainHud && U32(hud, HUD_Split) ? hud : nullptr;
+}
+
+void MoveHud(BYTE* movie, BYTE* hud, const GViewport* gv) {
+    void* view = PTR(movie, MV_View);
+    BYTE* desc = PTR(movie, 0x20);
+    BYTE* e = Engine();
+    BYTE* pv = PTR(hud, HUD_Vp);
+    if (!view || !desc || !e || !pv || gv->width <= 0 || gv->height <= 0) return;
+    if (pv != Vp1(e) && pv != Vp2(e)) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Log("Split HUD %p: viewport %p is neither player's; not moved", hud, pv);
+        }
+        return;
+    }
+    double SW = static_cast<int>(U32(desc, 8)), SH = static_cast<int>(U32(desc, 0xC));
+    if (SW <= 0 || SH <= 0) return;
+    // The player's viewport in stage units (the movie spans the whole client).
+    double aL = (static_cast<int>(U32(pv, VP_OrgX)) - gv->left) * SW / gv->width;
+    double aT = (static_cast<int>(U32(pv, VP_OrgY)) - gv->top) * SH / gv->height;
+    double aW = static_cast<int>(U32(pv, VP_SizeX)) * SW / gv->width;
+    double aH = static_cast<int>(U32(pv, VP_SizeY)) * SH / gv->height;
+    if (aW <= 1 || aH <= 1) return;
+    HudMovie* hm = HudState(movie, true);
+    if (!hm) return;
+    double kx = aW / SW, ky = aH / SH, k = kx < ky ? kx : ky;
+    double cx = aL + aW / 2, cy = aT + aH / 2;
+    bool p2 = U32(hud, HUD_IsP2) != 0;
+    if (!hm->active) Log("Player %d HUD %p moved to stage %.0f,%.0f %.0fx%.0f (scale %.2f)", p2 ? 2 : 1, movie, aL, aT, aW, aH, k);
+    char path[64];
+    for (int c = 0; c < kNumHud; ++c) {
+        if (hm->skip[c]) {
+            --hm->skip[c];
+            continue;
+        }
+        signed char ax = kHud[c].ax == kSide ? (p2 ? kR : kL) : kHud[c].ax;
+        for (int p = 0; p < 4; ++p) {
+            snprintf(path, sizeof(path), "_root.%s.%s", kHud[c].name, kProps[p]);
+            PropSt& st = hm->p[c][p];
+            if (!Track(view, path, st)) {
+                if (p == 0) {
+                    hm->skip[c] = 120;  // no such clip (yet)
+                    break;
+                }
+                continue;
+            }
+            double o = st.orig, v;
+            if (ax == kFill)
+                v = p == 0 ? cx + (o - SW / 2) * kx : p == 1 ? cy + (o - SH / 2) * ky : p == 2 ? o * kx : o * ky;
+            else if (p == 0)
+                v = ax == kL ? aL + o * k : ax == kR ? aL + aW - (SW - o) * k : cx + (o - SW / 2) * k;
+            else
+                v = p == 1 ? cy + (o - SH / 2) * k : o * k;
+            Put(view, path, st, v);
+        }
+    }
+    hm->active = true;
+}
+
+BYTE* g_vpMovie = nullptr;  // edi at the GViewport call (render loop)
+
+void __cdecl AfterViewport(GViewport* gv) {
+    BYTE* movie = g_vpMovie;
+    if (!g_installed || !g_flashOk || !movie) return;
+    __try {
+        BYTE* hud = Net() ? nullptr : SplitHudOf(movie);
+        HudMovie* hm = HudState(movie, false);
+        if (!hud && !(hm && hm->active)) return;
+        BYTE* e = Engine();
+        BYTE* m = e ? PTR(e, E_FlashMgr) : nullptr;
+        if (m) reinterpret_cast<int(__fastcall*)(void*, void*, int)>(FN_FlashLock)(m, nullptr, 1);
+        if (hud) MoveHud(movie, hud, gv);
+        else if (void* view = PTR(movie, MV_View)) RestoreHud(view, *hm);
+        if (m) reinterpret_cast<ThisVoidFn>(FN_FlashUnlock)(m, nullptr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Log("HUD move faulted (%08lX)", GetExceptionCode());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prompt glyphs: the game reads player 1's "use controller" for every HUD. Around the HUD element
+// calls below it is set for the element's player (player 2: pad; player 1: pad if Player1 is one).
+// ---------------------------------------------------------------------------------------------
+struct GlyphSite {
+    DWORD slot, fn;
+    void* next;
+};
+GlyphSite g_glyph[] = {
+    {0x011B25B4, 0x00D96E99}, {0x011B27FC, 0x00D97C86}, {0x011B32D4, 0x00D99EA2}, {0x011B4E58, 0x00DA3D88},
+    {0x011B25B8, 0x00DAAED2}, {0x011B2800, 0x00DAAED2}, {0x011B32D8, 0x00DAAED2}, {0x011B3470, 0x00DAAED2},
+    {0x011B4178, 0x00DAAED2}, {0x011B4498, 0x00DAAED2}, {0x011B25BC, 0x00DAAF0B}, {0x011B2804, 0x00DAAF0B},
+    {0x011B32DC, 0x00DAAF0B}, {0x011B3474, 0x00DAAF0B}, {0x011B417C, 0x00DAAF0B}, {0x011B449C, 0x00DAAF0B},
+};
+constexpr int kNumGlyph = sizeof(g_glyph) / sizeof(g_glyph[0]);
+
+struct GlyphFrame {
+    DWORD ret;
+    DWORD* field;
+    DWORD old;
+};
+GlyphFrame g_gf[16];
+int g_gd = 0;
+
+// Returns next in the low half; the high half is 1 when the setting was changed (call through, then leave).
+unsigned __int64 __cdecl GlyphEnter(BYTE* self, DWORD index, DWORD ret) {
+    DWORD next = reinterpret_cast<DWORD>(g_glyph[index].next);
+    DWORD* f = nullptr;
+    DWORD want = 0;
+    if (g_gd < 16 && g_installed && g_inGame) {
+        __try {
+            BYTE* hud = PTR(self, EL_Hud);
+            if (hud && U32(hud, HUD_Split) && !Net()) {
+                want = U32(hud, HUD_IsP2) || g_cfg.pad[0] >= 0 ? 1u : 0u;
+                BYTE* e = Engine();
+                BYTE* pm = e ? ProfileMgr(e) : nullptr;
+                BYTE* s = pm ? reinterpret_cast<ThisPtrFn>(FN_ProfileSettings)(pm, nullptr) : nullptr;
+                if (s && (U32(s, PS_UseController) != 0) != (want != 0)) f = reinterpret_cast<DWORD*>(s + PS_UseController);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            f = nullptr;
+        }
+    }
+    if (!f) return next;
+    g_gf[g_gd++] = {ret, f, *f};
+    *f = want;
+    return (1ull << 32) | next;
+}
+
+DWORD __cdecl GlyphLeave() {
+    GlyphFrame& g = g_gf[--g_gd];
+    *g.field = g.old;
+    return g.ret;
+}
+
+}  // namespace
+
+static void* s_nextVpLoop = reinterpret_cast<void*>(FN_GViewport);
+static void* s_nextVpOne = reinterpret_cast<void*>(FN_GViewport);
+static void* s_afterViewport = reinterpret_cast<void*>(&AfterViewport);
+static void* s_glyphEnter = reinterpret_cast<void*>(&GlyphEnter);
+static void* s_glyphLeave = reinterpret_cast<void*>(&GlyphLeave);
+static DWORD s_promptBack = BACK_PromptWidths;
+
+// GViewport ctor call (thiscall, 7 args, edi = movie): the next hook (or the ctor) runs with edi intact.
+#define VIEWPORT_STUB(name, next)                                         \
+    __declspec(naked) static void name() {                                \
+        __asm { push ecx }                                                \
+        __asm { push dword ptr [esp + 0x20] }                             \
+        __asm { push dword ptr [esp + 0x20] }                             \
+        __asm { push dword ptr [esp + 0x20] }                             \
+        __asm { push dword ptr [esp + 0x20] }                             \
+        __asm { push dword ptr [esp + 0x20] }                             \
+        __asm { push dword ptr [esp + 0x20] }                             \
+        __asm { push dword ptr [esp + 0x20] }                             \
+        __asm { call dword ptr [next] }                                   \
+        __asm { mov g_vpMovie, edi }                                      \
+        __asm { call dword ptr [s_afterViewport] }                        \
+        __asm { pop eax }                                                 \
+        __asm { ret 0x1C }                                                \
+    }
+VIEWPORT_STUB(Stub_VpLoop, s_nextVpLoop)
+VIEWPORT_STUB(Stub_VpOne, s_nextVpOne)
+#undef VIEWPORT_STUB
+
+// Prompt HUD rebuild (0xDA3E2D): the width arrays are appended to without being cleared.
+__declspec(naked) static void Stub_PromptWidths() {
+    __asm {
+        mov dword ptr [ebx + 0x68], 0
+        mov dword ptr [ebx + 0x78], 0
+        xor esi, esi
+        cmp dword ptr [ebx + 0x10], edi
+        jmp dword ptr [s_promptBack]
+    }
+}
+
+// Reached from a per-slot thunk "push index; jmp" with the caller's return address above the index.
+// Any argument count: the return address is kept aside while the original runs.
+__declspec(naked) static void Stub_Glyph() {
+    __asm {
+        push ecx
+        push edx
+        push dword ptr [esp + 0xC]
+        push dword ptr [esp + 0xC]
+        push ecx
+        call dword ptr [s_glyphEnter]
+        add esp, 0xC
+        mov [esp + 8], eax
+        test edx, edx
+        pop edx
+        pop ecx
+        jnz wrapped
+        ret
+    wrapped:
+        add esp, 8
+        call eax
+        push eax
+        push edx
+        call dword ptr [s_glyphLeave]
+        mov ecx, eax
+        pop edx
+        pop eax
+        jmp ecx
+    }
+}
+
+namespace {
 
 // ---------------------------------------------------------------------------------------------
 // Install
@@ -794,12 +1174,50 @@ void* SwapIat(DWORD slot, void* fn) {
     return prev;
 }
 
-bool CallIs(DWORD site, DWORD target) { return *reinterpret_cast<BYTE*>(site) == 0xE8 && CallTarget(site) == target; }
+bool IsCall(DWORD site) { return *reinterpret_cast<BYTE*>(site) == 0xE8; }
 
-bool RedirectCall(DWORD site, const void* fn) {
-    BYTE b[5] = {0xE8};
-    *reinterpret_cast<DWORD*>(b + 1) = reinterpret_cast<DWORD>(fn) - (site + 5);
-    return WriteCode(site, b, 5);
+// A 5-byte call site another mod may share: *next gets the original or that mod's hook.
+template <class H, class F>
+bool Chain(DWORD site, DWORD orig, H hook, F* next) {
+    int r = scc::ChainCall5(site, orig, reinterpret_cast<void*>(hook), reinterpret_cast<void**>(next));
+    if (r <= 0) Log("Call site %08lX: %s", site, r == 0 ? "unexpected target" : "write failed");
+    return r > 0;
+}
+bool ChainStub(DWORD site, DWORD orig, void (*stub)(), void** next) {
+    int r = scc::ChainCall5(site, orig, reinterpret_cast<void*>(stub), next);
+    if (r <= 0) Log("Call site %08lX: %s", site, r == 0 ? "unexpected target" : "write failed");
+    return r > 0;
+}
+
+// A vtable slot another mod may share: the call goes through a "push index; jmp Stub_Glyph" thunk.
+bool ChainGlyphSlots() {
+    BYTE* code = static_cast<BYTE*>(VirtualAlloc(nullptr, kNumGlyph * 10, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!code) return false;
+    for (int i = 0; i < kNumGlyph; ++i) {
+        BYTE* t = code + i * 10;
+        t[0] = 0x68;
+        *reinterpret_cast<DWORD*>(t + 1) = static_cast<DWORD>(i);
+        t[5] = 0xE9;
+        *reinterpret_cast<DWORD*>(t + 6) = reinterpret_cast<DWORD>(&Stub_Glyph) - reinterpret_cast<DWORD>(t + 10);
+    }
+    DWORD old;
+    VirtualProtect(code, kNumGlyph * 10, PAGE_EXECUTE_READ, &old);
+    FlushInstructionCache(GetCurrentProcess(), code, kNumGlyph * 10);
+    scc::PatchLock lock;
+    int n = 0;
+    for (int i = 0; i < kNumGlyph; ++i) {
+        GlyphSite& g = g_glyph[i];
+        DWORD cur = U32(reinterpret_cast<void*>(g.slot), 0);
+        HMODULE owner = nullptr;
+        bool other = cur != g.fn && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                                       reinterpret_cast<LPCSTR>(cur), &owner) &&
+                     owner != GetModuleHandleA(nullptr);
+        if (cur != g.fn && !other) continue;
+        g.next = reinterpret_cast<void*>(cur);
+        if (PatchSlot(g.slot, 0, code + i * 10)) ++n;
+    }
+    Log("Prompt glyph hooks: %d of %d HUD slots", n, kNumGlyph);
+    return n > 0;
 }
 
 bool WriteJmp(DWORD at, const void* fn) {
@@ -826,10 +1244,10 @@ void Install() {
          "main pad assign"},
         {CheckBytes(FN_PadGate, "33 C0 39 81 14 04 00 00 74 1B 39 05 4C 0E 43 01 74 13 39 81 88 03 00 00 75 08 39 05 7C 21 3A 01 74 03 33 C0 40 C3"),
          "pad gate"},
-        {CallIs(CALL_DIPoll, FN_DIPoll), "DirectInput poll call"},
-        {CallIs(CALL_Layout, FN_Layout) && CheckBytes(FN_Layout, "55 8B EC 83 EC 10 53 56 8B F1 8B 46 44 33 DB 3B C3 57 0F 84"),
+        {IsCall(CALL_DIPoll), "DirectInput poll call"},
+        {IsCall(CALL_Layout) && CheckBytes(FN_Layout, "55 8B EC 83 EC 10 53 56 8B F1 8B 46 44 33 DB 3B C3 57 0F 84"),
          "layout call"},
-        {CallIs(CALL_HasSplit, FN_HasOption) && CheckBytes(CALL_HasSplit - 7, "68 A0 79 0B 01 8B CF") &&
+        {IsCall(CALL_HasSplit) && CheckBytes(CALL_HasSplit - 7, "68 A0 79 0B 01 8B CF") &&
              CheckBytes(FN_IsEntryUrl, "55 8B EC 83 EC 3C 56 8B F1 68 F8 FC 42 01"),
          "LoadMap split option"},
         {CheckBytes(FN_SessionGetInt, "8B 41 28 85 C0 74 18 8B 40 5C 8B 4C 24 04"), "Session::GetInt"},
@@ -855,9 +1273,6 @@ void Install() {
     g_origRead = reinterpret_cast<ReadFn>(FN_ReadInput);
     g_origRumble = reinterpret_cast<RumbleFn>(FN_Rumble);
     g_origAssign = reinterpret_cast<AssignFn>(FN_AssignPad);
-    g_origDIPoll = reinterpret_cast<DIPollFn>(FN_DIPoll);
-    g_origLayout = reinterpret_cast<LayoutFn>(FN_Layout);
-    g_origHasOpt = reinterpret_cast<HasOptFn>(FN_HasOption);
     g_realGet = reinterpret_cast<XGetFn>(SwapIat(IAT_XGetState, reinterpret_cast<void*>(&Hook_XGetState)));
     g_realSet = reinterpret_cast<XSetFn>(SwapIat(IAT_XSetState, reinterpret_cast<void*>(&Hook_XSetState)));
     if (!g_realGet || !g_realSet) {
@@ -868,9 +1283,9 @@ void Install() {
               PatchSlot(VT_WinViewport, SLOT_ReadInput, reinterpret_cast<void*>(&Hook_ReadInput)) &&
               PatchSlot(VT_WinViewport, SLOT_Rumble, reinterpret_cast<void*>(&Hook_Rumble)) &&
               PatchSlot(VT_WinViewport, SLOT_AssignPad, reinterpret_cast<void*>(&Hook_AssignPad)) &&
-              RedirectCall(CALL_DIPoll, reinterpret_cast<void*>(&Hook_DIPoll)) &&
-              RedirectCall(CALL_Layout, reinterpret_cast<void*>(&Hook_Layout)) &&
-              RedirectCall(CALL_HasSplit, reinterpret_cast<void*>(&Hook_HasSplit)) &&
+              Chain(CALL_DIPoll, FN_DIPoll, &Hook_DIPoll, &g_origDIPoll) &&
+              Chain(CALL_Layout, FN_Layout, &Hook_Layout, &g_origLayout) &&
+              Chain(CALL_HasSplit, FN_HasOption, &Hook_HasSplit, &g_origHasOpt) &&
               WriteJmp(FN_PadGate, reinterpret_cast<void*>(&Stub_PadGate));
     g_installed = ok;
     Log(ok ? "Core hooks installed (menu commands, input, rumble, pads, gate, layout, split URL)" : "A core patch failed");
@@ -881,16 +1296,41 @@ void Install() {
     else
         Log("GetConnectionTypes differs; no SPLIT SCREEN menu entry");
 
-    if (CallIs(CALL_Fov1, FN_SplitFov) && CallIs(CALL_Fov2, FN_SplitFov) &&
-        CheckBytes(FN_SplitFov, "55 8B EC 51 56 8B F1 E8")) {
-        g_origFov = reinterpret_cast<FovFn>(FN_SplitFov);
-        if (RedirectCall(CALL_Fov1, reinterpret_cast<void*>(&Hook_SplitFov)) &&
-            RedirectCall(CALL_Fov2, reinterpret_cast<void*>(&Hook_SplitFov)))
+    if (IsCall(CALL_Fov1) && IsCall(CALL_Fov2) && CheckBytes(FN_SplitFov, "55 8B EC 51 56 8B F1 E8")) {
+        if (Chain(CALL_Fov1, FN_SplitFov, &Hook_SplitFov1, &g_nextFov1) &&
+            Chain(CALL_Fov2, FN_SplitFov, &Hook_SplitFov2, &g_nextFov2))
             Log("FOV multiplier hook installed");
     } else {
         Log("Split FOV code differs; FOVMultiplier ignored");
     }
     if (!CheckBytes(SITE_MenuWidth, "D1 66 04")) Log("Menu width code differs; top/bottom menus keep double width");
+
+    g_flashOk = CheckBytes(FN_FlashLock, "56 57 33 FF 8B F1 FF B6 2C 01 00 00") &&
+                CheckBytes(FN_FlashUnlock, "FF B1 2C 01 00 00 FF 89 30 01 00 00") &&
+                CheckBytes(FN_FlashRefit, "56 57 8B F1 33 FF 39 7E 50 7E");
+    if (!g_flashOk) Log("Flash manager code differs; HUD size not refitted after a resize");
+
+    if (g_flashOk && IsCall(CALL_VpLoop) && IsCall(CALL_VpOne) && CheckBytes(CALL_VpLoop - 3, "8D 4D C0 E8") &&
+        CheckBytes(CALL_VpLoop + 5, "8B 4F 28 8B 01 8D 55 C0 52 FF 50 50") && CheckBytes(CALL_VpOne - 3, "8D 4D C4 E8") &&
+        CheckBytes(CALL_VpOne + 5, "8B 4F 28 8B 01 6A 02 FF 50 58") &&
+        ChainStub(CALL_VpLoop, FN_GViewport, &Stub_VpLoop, &s_nextVpLoop) &&
+        ChainStub(CALL_VpOne, FN_GViewport, &Stub_VpOne, &s_nextVpOne)) {
+        g_hudPathsOk = CheckBytes(SITE_HudPath1, "68 88 ED 1A 01") && CheckBytes(SITE_HudPath2, "68 6C ED 1A 01") &&
+                       strcmp(reinterpret_cast<const char*>(STR_HudMulti), "Ingame\\HUD_Multi.swf") == 0;
+        Log(g_hudPathsOk ? "HUD viewport hooks installed (0x858F12, 0x858FB8)"
+                         : "HUD movie choice differs; top/bottom keeps the game's split HUDs");
+        SetHudPaths();
+    } else {
+        Log("Flash viewport code differs; top/bottom keeps the game's split HUDs");
+    }
+
+    if (CheckBytes(SITE_PromptWidths, "33 F6 39 7B 10 0F 8E") && WriteJmp(SITE_PromptWidths, reinterpret_cast<void*>(&Stub_PromptWidths)))
+        Log("Prompt width rebuild fix installed (0xDA3E2D)");
+    else
+        Log("Prompt HUD code differs; prompt widths left alone");
+
+    if (!CheckBytes(FN_ProfileSettings, "FF B1 30 02 00 00 E8") || !ChainGlyphSlots())
+        Log("Prompt glyph code differs; every HUD shows player 1's glyphs");
 }
 
 }  // namespace
@@ -902,7 +1342,10 @@ extern "C" __declspec(dllexport) int __cdecl ConvictionReload() {
     LoadCfg(true);
     if (g_cfg.horizontal != wasHorizontal) {
         g_relayout = true;
-        if (g_installed) SetMenuWidthPatch();
+        if (g_installed) {
+            SetMenuWidthPatch();
+            SetHudPaths();
+        }
     }
     return 1;
 }
