@@ -18,8 +18,8 @@
 // side by side or top / bottom, re-applied when the window size changes. FOV multiplier and the menu
 // width doubling follow the layout. The split URL flag is kept for co-op maps loaded during a session.
 //
-// Offline only: nothing acts while the net flag 0x142DFC4 is set. Steps aside if Fusion Fix's split screen
-// is enabled. Every site is checked against its bytes first.
+// Offline only: nothing acts while the net flag 0x142DFC4 is set. Steps aside if another installed mod's
+// split screen is on. Every site is checked against its bytes first.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -893,15 +893,6 @@ void Install() {
     if (!CheckBytes(SITE_MenuWidth, "D1 66 04")) Log("Menu width code differs; top/bottom menus keep double width");
 }
 
-// Fusion Fix's own split screen: its ASI is present and its INI has [SPLITSCREEN] Enable != 0.
-bool FusionSplitActive() {
-    char asi[MAX_PATH], ini[MAX_PATH];
-    snprintf(asi, sizeof(asi), "%s\\SplinterCellConviction.FusionFix.asi", g_dir);
-    snprintf(ini, sizeof(ini), "%s\\SplinterCellConviction.FusionFix.ini", g_dir);
-    if (GetFileAttributesA(asi) == INVALID_FILE_ATTRIBUTES) return false;
-    return GetPrivateProfileIntA("SPLITSCREEN", "Enable", 0, ini) != 0;
-}
-
 }  // namespace
 
 // Re-reads the INI (Conviction.Sync, game thread). Layout, pads, profile name, pause and FOV apply live:
@@ -932,9 +923,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         Log("Enabled=0: nothing installed");
         return TRUE;
     }
-    if (FusionSplitActive()) {
+    if (const char* other = scc::DoneByOther(scc::Job::Splitscreen)) {
         g_stepAside = true;
-        Log("Fusion Fix split screen is enabled ([SPLITSCREEN] Enable): this mod steps aside");
+        Log("%s split screen is on: this mod steps aside", other);
         return TRUE;
     }
     if (!ExeOk()) {
