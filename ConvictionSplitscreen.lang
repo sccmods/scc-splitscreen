@@ -13,7 +13,6 @@ da=DELT SKÆRM
 ru=РАЗДЕЛЕННЫЙ ЭКРАН
 uk=РОЗДІЛЕНИЙ ЕКРАН
 zh=分屏
-ar=شاشة مقسمة
 
 en=Two players on one PC in co-op, each with half the screen.
 fr=Deux joueurs sur un PC en coop, chacun sur une moitié d'écran.
@@ -27,7 +26,6 @@ da=To spillere på én pc i co-op, hver med halvdelen af skærmen.
 ru=Два игрока на одном ПК в кооперативе, у каждого половина экрана.
 uk=Двоє гравців на одному ПК у кооперативі, кожен на половині екрана.
 zh=两名玩家在一台电脑上合作，各占半个屏幕。
-ar=لاعبان على جهاز واحد في التعاوني، لكل منهما نصف الشاشة.
 
 en=ENABLED
 fr=ACTIVÉ
@@ -41,7 +39,6 @@ da=AKTIVERET
 ru=ВКЛЮЧЕНО
 uk=УВІМКНЕНО
 zh=启用
-ar=مفعل
 
 en=Turns this mod's effect on.
 fr=Active l'effet de ce mod.
@@ -55,7 +52,6 @@ da=Slår moddens effekt til.
 ru=Включает эффект этого мода.
 uk=Вмикає дію цього моду.
 zh=开启此模组的效果。
-ar=يشغل تأثير هذا التعديل.
 
 en=LAYOUT
 fr=DISPOSITION
@@ -69,7 +65,6 @@ da=LAYOUT
 ru=РАСПОЛОЖЕНИЕ
 uk=РОЗТАШУВАННЯ
 zh=布局
-ar=التخطيط
 
 en=SIDE BY SIDE
 fr=CÔTE À CÔTE
@@ -83,7 +78,6 @@ da=SIDE OM SIDE
 ru=СЛЕВА И СПРАВА
 uk=ПОРУЧ
 zh=左右
-ar=جنبا إلى جنب
 
 en=TOP AND BOTTOM
 fr=HAUT ET BAS
@@ -97,7 +91,6 @@ da=TOP OG BUND
 ru=СВЕРХУ И СНИЗУ
 uk=ЗГОРИ Й ЗНИЗУ
 zh=上下
-ar=أعلى وأسفل
 
 en=How the screen is split.
 fr=Manière dont l'écran est partagé.
@@ -111,7 +104,6 @@ da=Hvordan skærmen deles.
 ru=Как делится экран.
 uk=Як ділиться екран.
 zh=屏幕的分割方式。
-ar=طريقة تقسيم الشاشة.
 
 en=PLAYER 1
 fr=JOUEUR 1
@@ -125,7 +117,6 @@ da=SPILLER 1
 ru=ИГРОК 1
 uk=ГРАВЕЦЬ 1
 zh=玩家 1
-ar=اللاعب 1
 
 en=KEYBOARD AND MOUSE
 fr=CLAVIER ET SOURIS
@@ -139,7 +130,6 @@ da=TASTATUR OG MUS
 ru=КЛАВИАТУРА И МЫШЬ
 uk=КЛАВІАТУРА Й МИША
 zh=键盘和鼠标
-ar=لوحة المفاتيح والفأرة
 
 en=CONTROLLER 1
 fr=MANETTE 1
@@ -153,7 +143,6 @@ da=CONTROLLER 1
 ru=ГЕЙМПАД 1
 uk=ГЕЙМПАД 1
 zh=手柄 1
-ar=وحدة التحكم 1
 
 en=CONTROLLER 2
 fr=MANETTE 2
@@ -167,7 +156,6 @@ da=CONTROLLER 2
 ru=ГЕЙМПАД 2
 uk=ГЕЙМПАД 2
 zh=手柄 2
-ar=وحدة التحكم 2
 
 en=CONTROLLER 3
 fr=MANETTE 3
@@ -181,7 +169,6 @@ da=CONTROLLER 3
 ru=ГЕЙМПАД 3
 uk=ГЕЙМПАД 3
 zh=手柄 3
-ar=وحدة التحكم 3
 
 en=CONTROLLER 4
 fr=MANETTE 4
@@ -195,7 +182,6 @@ da=CONTROLLER 4
 ru=ГЕЙМПАД 4
 uk=ГЕЙМПАД 4
 zh=手柄 4
-ar=وحدة التحكم 4
 
 en=What player 1 plays with.
 fr=Ce avec quoi le joueur 1 joue.
@@ -209,7 +195,6 @@ da=Hvad spiller 1 spiller med.
 ru=Чем управляет игрок 1.
 uk=Чим грає гравець 1.
 zh=玩家 1 使用的控制设备。
-ar=ما يلعب به اللاعب 1.
 
 en=PLAYER 2
 fr=JOUEUR 2
@@ -223,7 +208,6 @@ da=SPILLER 2
 ru=ИГРОК 2
 uk=ГРАВЕЦЬ 2
 zh=玩家 2
-ar=اللاعب 2
 
 en=Player 2's controller.
 fr=Manette du joueur 2.
@@ -237,7 +221,6 @@ da=Spiller 2's controller.
 ru=Геймпад игрока 2.
 uk=Геймпад гравця 2.
 zh=玩家 2 的手柄。
-ar=وحدة تحكم اللاعب 2.
 
 en=PLAYER 2 PROFILE
 fr=PROFIL DU JOUEUR 2
@@ -251,7 +234,6 @@ da=PROFIL FOR SPILLER 2
 ru=ПРОФИЛЬ ИГРОКА 2
 uk=ПРОФІЛЬ ГРАВЦЯ 2
 zh=玩家 2 档案
-ar=ملف اللاعب 2
 
 en=Profile name for player 2.
 fr=Nom de profil du joueur 2.
@@ -265,7 +247,6 @@ da=Profilnavn for spiller 2.
 ru=Имя профиля игрока 2.
 uk=Назва профілю для гравця 2.
 zh=玩家 2 的档案名称。
-ar=اسم الملف الشخصي للاعب 2.
 
 en=PLAYER 2 CAN PAUSE
 fr=PAUSE POUR LE JOUEUR 2
@@ -279,7 +260,6 @@ da=SPILLER 2 KAN PAUSE
 ru=ПАУЗА ДЛЯ ИГРОКА 2
 uk=ГРАВЕЦЬ 2 СТАВИТЬ ПАУЗУ
 zh=玩家 2 可暂停
-ar=إيقاف مؤقت من اللاعب 2
 
 en=Player 2's START opens the pause menu.
 fr=Le bouton START du joueur 2 ouvre le menu pause.
@@ -293,7 +273,6 @@ da=Spiller 2's START åbner pausemenuen.
 ru=START игрока 2 открывает меню паузы.
 uk=START гравця 2 відкриває меню паузи.
 zh=玩家 2 的 START 键打开暂停菜单。
-ar=زر START للاعب 2 يفتح قائمة الإيقاف المؤقت.
 
 en=SPLIT FOV
 fr=FOV PARTAGÉ
@@ -307,7 +286,6 @@ da=DELT FOV
 ru=FOV ПРИ РАЗДЕЛЕНИИ
 uk=FOV РОЗДІЛЕННЯ
 zh=分屏 FOV
-ar=رؤية الشاشة المقسمة
 
 en=AUTO
 fr=AUTO
@@ -321,7 +299,6 @@ da=AUTO
 ru=АВТО
 uk=АВТО
 zh=自动
-ar=تلقائي
 
 en=Zoom in split screen. 0 = automatic.
 fr=Zoom en écran partagé. 0 = automatique.
@@ -335,4 +312,3 @@ da=Zoom i delt skærm. 0 = automatisk.
 ru=Масштаб на разделенном экране. 0 = автоматически.
 uk=Наближення на розділеному екрані. 0 = автоматично.
 zh=分屏时的视野缩放。0 = 自动。
-ar=التكبير في الشاشة المقسمة. 0 = تلقائي.
