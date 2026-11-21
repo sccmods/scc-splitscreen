@@ -2,6 +2,8 @@
 
 Two players on one PC in co-op, each with half the screen.
 
+Game versions: retail 1.04 and Ubisoft Connect. On any other version it changes nothing (see its log).
+
 ## Install
 
 In [SCC Mod Manager](https://github.com/sccmods/modmanager), press **+** and pick **SPLIT SCREEN**.

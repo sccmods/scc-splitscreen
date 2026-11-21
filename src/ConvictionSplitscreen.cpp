@@ -1,4 +1,5 @@
-// ConvictionSplitscreen - Ultimate ASI Loader plugin for Splinter Cell: Conviction (PC, Conviction_game.exe 1.04).
+// ConvictionSplitscreen - Ultimate ASI Loader plugin for Splinter Cell: Conviction (PC, Conviction_game.exe retail
+// 1.04 and Ubisoft Connect 2015; addresses in comments are retail).
 // Local two-player split screen in one game, built on the Xbox 360 split-screen code still in the exe.
 //
 // Session: the pre-game menu manager's split flags (mgr+0x2F8 split, +0x300 solo) are set by
@@ -54,63 +55,75 @@ using scc::GameIsForeground;
 // Read by the naked stubs.
 static volatile BYTE s_gate = 0;   // a split player's ReadInput is running
 static volatile BYTE s_focus = 0;  // the game window is foreground
-static DWORD s_connBack = 0x00D7E841;
+static DWORD s_connBack = scc::VA(0x00D7E841, 0x00D7E4F6);
+static DWORD s_connPush = scc::VA(0x011ADAD4, 0x011ADCFC);  // the instruction the hook replaced pushes this
 
 static void __cdecl AddSplitType(BYTE* ebp);
 
 namespace {
 
 // ---------------------------------------------------------------------------------------------
-// Addresses (retail 1.04)
+// Addresses: scc::VA(retail 1.04, Ubisoft Connect 2015); 0 on any other build (nothing installs).
+// Byte patterns with an absolute address in them: Pick(retail, Ubisoft Connect).
 // ---------------------------------------------------------------------------------------------
-constexpr DWORD kTimestamp = 0x4BF6EA5E, kImageSize = 0x1121000;
+using scc::VA;
+const bool kUbi = scc::GameBuild() == scc::BUILD_UBI2015;
+const char* Pick(const char* retail, const char* ubi) { return kUbi ? ubi : retail; }
 
-constexpr DWORD FN_GetEngine = 0x00792C63;
-constexpr DWORD G_NetFlag = 0x0142DFC4;
-constexpr DWORD G_Session = 0x0142DFB8;
-constexpr DWORD FN_SessionGetInt = 0x00845154;   // thiscall(session, idx)
-constexpr DWORD G_Warn = 0x01265ED8;
-constexpr DWORD FN_TransientPkg = 0x004489DE;
-constexpr DWORD FN_ConstructObject = 0x0044D2AC; // cdecl(class, outer, name, flags, template, err, root)
-constexpr DWORD FN_ArrayAdd = 0x00457A2D;        // thiscall(TArray*, const DWORD*)
-constexpr DWORD FN_ArrayRemove = 0x00824DB6;     // thiscall(TArray*, void**)
-constexpr DWORD FN_StrCtorA = 0x0040C571;        // FString(const char*)
-constexpr DWORD FN_StrCtorW = 0x0040C356;        // FString(const wchar_t*)
-constexpr DWORD FN_StrDtor = 0x0040C431;
-constexpr DWORD FN_StrEmpty = 0x0040C412;
-constexpr DWORD FN_StrAssign = 0x0040D35D;       // FString = const char*
-constexpr DWORD FN_StrArrayAdd = 0x00444F8B;     // TArray<FString>::AddItem
-constexpr DWORD FN_Localize = 0x00445AEA;        // cdecl(section, key, package, 0, 0) -> wchar_t*
-constexpr DWORD FN_GetProfile = 0x00790A89;      // thiscall(pm, slot)
-constexpr DWORD FN_Resize = 0x00849ACC;          // thiscall(vp, w, h, flags, -1)
-constexpr DWORD FN_IsEntryUrl = 0x00872422;      // thiscall(url)
+const DWORD FN_GetEngine = VA(0x00792C63, 0x00792ECC);
+const DWORD G_NetFlag = VA(0x0142DFC4, 0x0142F084);
+const DWORD G_Session = VA(0x0142DFB8, 0x0142F078);
+const DWORD FN_SessionGetInt = VA(0x00845154, 0x00845338);   // thiscall(session, idx)
+const DWORD G_Warn = VA(0x01265ED8, 0x01266F78);
+const DWORD FN_TransientPkg = VA(0x004489DE, 0x004492DA);
+const DWORD FN_ConstructObject = VA(0x0044D2AC, 0x0044DB07); // cdecl(class, outer, name, flags, template, err, root)
+const DWORD FN_ArrayAdd = VA(0x00457A2D, 0x0046001D);        // thiscall(TArray*, const DWORD*)
+const DWORD FN_ArrayRemove = VA(0x00824DB6, 0x00547B5B);     // thiscall(TArray*, void**)
+const DWORD FN_StrCtorA = VA(0x0040C571, 0x0040C7B3);        // FString(const char*)
+const DWORD FN_StrCtorW = VA(0x0040C356, 0x0040CA79);        // FString(const wchar_t*)
+const DWORD FN_StrDtor = VA(0x0040C431, 0x0040CB0B);
+const DWORD FN_StrEmpty = VA(0x0040C412, 0x0040CAEC);
+const DWORD FN_StrAssign = VA(0x0040D35D, 0x0040DCC3);       // FString = const char*
+const DWORD FN_StrArrayAdd = VA(0x00444F8B, 0x0044586A);     // TArray<FString>::AddItem
+const DWORD FN_Localize = VA(0x00445AEA, 0x004463C9);        // cdecl(section, key, package, 0, 0) -> wchar_t*
+const DWORD FN_GetProfile = VA(0x00790A89, 0x00790CD8);      // thiscall(pm, slot)
+const DWORD FN_Resize = VA(0x00849ACC, 0x00849CC5);          // thiscall(vp, w, h, flags, -1)
+const DWORD FN_IsEntryUrl = VA(0x00872422, 0x00872688);      // thiscall(url)
 
-constexpr DWORD VT_PreGameMgr = 0x011ACE64;
+const DWORD VT_PreGameMgr = VA(0x011ACE64, 0x011AD08C);
 constexpr DWORD SLOT_Command = 0x2C;
-constexpr DWORD FN_Command = 0x00D7C2EA;
-constexpr DWORD VT_WinViewport = 0x010EAB3C;
-constexpr DWORD SLOT_Rumble = 0x60, FN_Rumble = 0x008EFD29;
-constexpr DWORD SLOT_ReadInput = 0x68, FN_ReadInput = 0x008F0A90;
-constexpr DWORD SLOT_AssignPad = 0xD0, FN_AssignPad = 0x008EFE6D;
-constexpr DWORD FN_PadGate = 0x008F0009;
-constexpr DWORD CALL_DIPoll = 0x008F0BB7, FN_DIPoll = 0x008EFE88;
-constexpr DWORD CALL_Layout = 0x007A187A, FN_Layout = 0x00798577;
-constexpr DWORD CALL_HasSplit = 0x007A083F, FN_HasOption = 0x00871DFB;
-constexpr DWORD CALL_Fov1 = 0x005B3312, CALL_Fov2 = 0x005BA3F4, FN_SplitFov = 0x0051AF67;
-constexpr DWORD SITE_ConnTypes = 0x00D7E83C;
-constexpr DWORD SITE_MenuWidth = 0x00858E1D;     // shl dword ptr [esi+4],1 (menu width x2 in split)
-constexpr DWORD IAT_XGetState = 0x00F29B20, IAT_XSetState = 0x00F29B24;
-constexpr DWORD FN_FlashLock = 0x0085830D, FN_FlashUnlock = 0x00858342, FN_FlashRefit = 0x008590E2;
-constexpr DWORD CALL_VpLoop = 0x00858F12, CALL_VpOne = 0x00858FB8, FN_GViewport = 0x00858264;
-constexpr DWORD SITE_HudPath1 = 0x00D838D1, SITE_HudPath2 = 0x00D83915;  // push of the split HUD movie paths
-constexpr DWORD STR_HudSplit1 = 0x011AED88, STR_HudSplit2 = 0x011AED6C, STR_HudMulti = 0x011AEDA4;
-constexpr DWORD SITE_PromptWidths = 0x00DA3E2D, BACK_PromptWidths = 0x00DA3E32;
-constexpr DWORD FN_ProfileSettings = 0x00790FEE;  // thiscall(pm): player 1's settings, +0x10 use controller
-constexpr DWORD VT_MainHud = 0x011B42D4;
+const DWORD FN_Command = VA(0x00D7C2EA, 0x00D7BF9F);
+const DWORD VT_WinViewport = VA(0x010EAB3C, 0x010EAB14);
+constexpr DWORD SLOT_Rumble = 0x60, SLOT_ReadInput = 0x68, SLOT_AssignPad = 0xD0;
+const DWORD FN_Rumble = VA(0x008EFD29, 0x008F0330);
+const DWORD FN_ReadInput = VA(0x008F0A90, 0x008F1097);
+const DWORD FN_AssignPad = VA(0x008EFE6D, 0x008F0474);
+const DWORD FN_PadGate = VA(0x008F0009, 0x008F0610);
+const DWORD CALL_DIPoll = VA(0x008F0BB7, 0x008F11BE), FN_DIPoll = VA(0x008EFE88, 0x008F048F);
+const DWORD CALL_Layout = VA(0x007A187A, 0x007A1DA2), FN_Layout = VA(0x00798577, 0x00798AB7);
+const DWORD CALL_HasSplit = VA(0x007A083F, 0x007A0D67), FN_HasOption = VA(0x00871DFB, 0x00872061);
+const DWORD CALL_Fov1 = VA(0x005B3312, 0x005B34C6), CALL_Fov2 = VA(0x005BA3F4, 0x005BA5B3);
+const DWORD FN_SplitFov = VA(0x0051AF67, 0x0051B634);
+const DWORD SITE_ConnTypes = VA(0x00D7E83C, 0x00D7E4F1);
+const DWORD SITE_MenuWidth = VA(0x00858E1D, 0x0085908A);     // shl dword ptr [esi+4],1 (menu width x2 in split)
+const DWORD IAT_XGetState = VA(0x00F29B20, 0x00F29B24), IAT_XSetState = VA(0x00F29B24, 0x00F29B28);
+const DWORD FN_FlashLock = VA(0x0085830D, 0x00858583), FN_FlashUnlock = VA(0x00858342, 0x008585B8);
+const DWORD FN_FlashRefit = VA(0x008590E2, 0x0085934F);
+const DWORD CALL_VpLoop = VA(0x00858F12, 0x0085917F), CALL_VpOne = VA(0x00858FB8, 0x00859225);
+const DWORD FN_GViewport = VA(0x00858264, 0x008584DA);
+const DWORD SITE_HudPath1 = VA(0x00D838D1, 0x00D835FB), SITE_HudPath2 = VA(0x00D83915, 0x00D8363F);  // push of the split HUD movie paths
+const DWORD STR_HudSplit1 = VA(0x011AED88, 0x011AEFB0), STR_HudSplit2 = VA(0x011AED6C, 0x011AEF94);
+const DWORD STR_HudMulti = VA(0x011AEDA4, 0x011AEFCC);
+const DWORD SITE_PromptWidths = VA(0x00DA3E2D, 0x00DA3D9B), BACK_PromptWidths = VA(0x00DA3E32, 0x00DA3DA0);
+const DWORD FN_ProfileSettings = VA(0x00790FEE, 0x0079123D);  // thiscall(pm): player 1's settings, +0x10 use controller
+const DWORD VT_MainHud = VA(0x011B42D4, 0x011B44FC);
+const DWORD VT_ProfileMgr = VA(0x00F3BD9C, 0x00F3BDBC), FN_SignIn = VA(0x00414EE5, 0x004152CE);
+const DWORD SITE_InputCtor = VA(0x0084AC4D, 0x0084AE33);      // UViewport ctor: input class stored, warn device pushed
+const DWORD SITE_GateCall1 = VA(0x008F0B7A, 0x008F1181), SITE_GateCall2 = VA(0x008F108E, 0x008F1695);
 
-constexpr DWORD G_PadIsXInput = 0x01430E34;      // DWORD[2]
-constexpr DWORD G_PadDevice = 0x01430E28;        // IDirectInputDevice8*[2]
-constexpr DWORD G_PadAcquired = 0x01430E18;      // BYTE[2]
+const DWORD G_PadIsXInput = VA(0x01430E34, 0x01431EFC);      // DWORD[2]
+const DWORD G_PadDevice = VA(0x01430E28, 0x01431EF0);        // IDirectInputDevice8*[2]
+const DWORD G_PadAcquired = VA(0x01430E18, 0x01431EE0);      // BYTE[2]
 
 // Engine / viewport / profile fields
 constexpr DWORD E_Client = 0x44, E_Flags = 0x1FC, E_Vp2 = 0x210;
@@ -599,12 +612,13 @@ __declspec(naked) static void Stub_ConnTypes() {
         call AddSplitType
         add esp, 4
         popad
-        push 0x011ADAD4
+        push dword ptr [s_connPush]
         jmp dword ptr [s_connBack]
     }
 }
 
 // Pad gate 0x8F0009 (ecx = viewport). The callers keep the pad slot / device in edx: only eax may change.
+// Retail 1.04 copy; Stub_PadGateUbi below is the same with the Ubisoft Connect build's globals.
 __declspec(naked) static void Stub_PadGate() {
     __asm {
         cmp byte ptr [s_gate], 0
@@ -620,6 +634,31 @@ __declspec(naked) static void Stub_PadGate() {
         cmp dword ptr [ecx + 0x388], eax
         jne one
         cmp dword ptr ds:[0x013A217C], eax
+        je done
+    one:
+        xor eax, eax
+        inc eax
+    done:
+        ret
+    }
+}
+
+// Ubisoft Connect 2015 gate 0x8F0610: pad count 0x1431F14, 0x13A323C.
+__declspec(naked) static void Stub_PadGateUbi() {
+    __asm {
+        cmp byte ptr [s_gate], 0
+        je orig
+        movzx eax, byte ptr [s_focus]
+        ret
+    orig:
+        xor eax, eax
+        cmp dword ptr [ecx + 0x414], eax
+        je done
+        cmp dword ptr ds:[0x01431F14], eax
+        je done
+        cmp dword ptr [ecx + 0x388], eax
+        jne one
+        cmp dword ptr ds:[0x013A323C], eax
         je done
     one:
         xor eax, eax
@@ -1018,11 +1057,18 @@ struct GlyphSite {
     DWORD slot, fn;
     void* next;
 };
+// Retail 1.04 slots. Ubisoft Connect 2015: every slot +0x228 (same classes: FlashHudCoste, MarkerManager,
+// Inventory, PEC, Revive, Objectives, Buttons), updates 0xD96D3A / 0xD97B27 / 0xD99D43 / 0xDA3CF6, SetText
+// 0xDAAE48 / 0xDAAE81.
 GlyphSite g_glyph[] = {
-    {0x011B25B4, 0x00D96E99}, {0x011B27FC, 0x00D97C86}, {0x011B32D4, 0x00D99EA2}, {0x011B4E58, 0x00DA3D88},
-    {0x011B25B8, 0x00DAAED2}, {0x011B2800, 0x00DAAED2}, {0x011B32D8, 0x00DAAED2}, {0x011B3470, 0x00DAAED2},
-    {0x011B4178, 0x00DAAED2}, {0x011B4498, 0x00DAAED2}, {0x011B25BC, 0x00DAAF0B}, {0x011B2804, 0x00DAAF0B},
-    {0x011B32DC, 0x00DAAF0B}, {0x011B3474, 0x00DAAF0B}, {0x011B417C, 0x00DAAF0B}, {0x011B449C, 0x00DAAF0B},
+    {VA(0x011B25B4, 0x011B27DC), VA(0x00D96E99, 0x00D96D3A)}, {VA(0x011B27FC, 0x011B2A24), VA(0x00D97C86, 0x00D97B27)},
+    {VA(0x011B32D4, 0x011B34FC), VA(0x00D99EA2, 0x00D99D43)}, {VA(0x011B4E58, 0x011B5080), VA(0x00DA3D88, 0x00DA3CF6)},
+    {VA(0x011B25B8, 0x011B27E0), VA(0x00DAAED2, 0x00DAAE48)}, {VA(0x011B2800, 0x011B2A28), VA(0x00DAAED2, 0x00DAAE48)},
+    {VA(0x011B32D8, 0x011B3500), VA(0x00DAAED2, 0x00DAAE48)}, {VA(0x011B3470, 0x011B3698), VA(0x00DAAED2, 0x00DAAE48)},
+    {VA(0x011B4178, 0x011B43A0), VA(0x00DAAED2, 0x00DAAE48)}, {VA(0x011B4498, 0x011B46C0), VA(0x00DAAED2, 0x00DAAE48)},
+    {VA(0x011B25BC, 0x011B27E4), VA(0x00DAAF0B, 0x00DAAE81)}, {VA(0x011B2804, 0x011B2A2C), VA(0x00DAAF0B, 0x00DAAE81)},
+    {VA(0x011B32DC, 0x011B3504), VA(0x00DAAF0B, 0x00DAAE81)}, {VA(0x011B3474, 0x011B369C), VA(0x00DAAF0B, 0x00DAAE81)},
+    {VA(0x011B417C, 0x011B43A4), VA(0x00DAAF0B, 0x00DAAE81)}, {VA(0x011B449C, 0x011B46C4), VA(0x00DAAF0B, 0x00DAAE81)},
 };
 constexpr int kNumGlyph = sizeof(g_glyph) / sizeof(g_glyph[0]);
 
@@ -1142,10 +1188,8 @@ namespace {
 // Install
 // ---------------------------------------------------------------------------------------------
 bool ExeOk() {
-    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(0x400000);
-    if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(dos)) return false;
-    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(0x400000 + dos->e_lfanew);
-    return nt->FileHeader.TimeDateStamp == kTimestamp && nt->OptionalHeader.SizeOfImage == kImageSize;
+    if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(0x400000)) return false;
+    return scc::GameBuild() != scc::BUILD_UNKNOWN;
 }
 
 // IAT slot of an import by ordinal.
@@ -1240,25 +1284,28 @@ void Install() {
          "ReadInput"},
         {SlotIs(VT_WinViewport, SLOT_Rumble, FN_Rumble) && CheckBytes(FN_Rumble, "55 8B EC 56 8B F1 33 D2 39 96 88 03 00 00"),
          "rumble"},
-        {SlotIs(VT_WinViewport, SLOT_AssignPad, FN_AssignPad) && CheckBytes(FN_AssignPad, "8B 4C 24 04 8B 01 56 0F B6 35 1A 0E 43 01"),
+        {SlotIs(VT_WinViewport, SLOT_AssignPad, FN_AssignPad) &&
+             CheckBytes(FN_AssignPad, Pick("8B 4C 24 04 8B 01 56 0F B6 35 1A 0E 43 01", "8B 4C 24 04 8B 01 56 0F B6 35 E2 1E 43 01")),
          "main pad assign"},
-        {CheckBytes(FN_PadGate, "33 C0 39 81 14 04 00 00 74 1B 39 05 4C 0E 43 01 74 13 39 81 88 03 00 00 75 08 39 05 7C 21 3A 01 74 03 33 C0 40 C3"),
+        {CheckBytes(FN_PadGate, Pick("33 C0 39 81 14 04 00 00 74 1B 39 05 4C 0E 43 01 74 13 39 81 88 03 00 00 75 08 39 05 7C 21 3A 01 74 03 33 C0 40 C3",
+                                     "33 C0 39 81 14 04 00 00 74 1B 39 05 14 1F 43 01 74 13 39 81 88 03 00 00 75 08 39 05 3C 32 3A 01 74 03 33 C0 40 C3")),
          "pad gate"},
         {IsCall(CALL_DIPoll), "DirectInput poll call"},
         {IsCall(CALL_Layout) && CheckBytes(FN_Layout, "55 8B EC 83 EC 10 53 56 8B F1 8B 46 44 33 DB 3B C3 57 0F 84"),
          "layout call"},
-        {IsCall(CALL_HasSplit) && CheckBytes(CALL_HasSplit - 7, "68 A0 79 0B 01 8B CF") &&
-             CheckBytes(FN_IsEntryUrl, "55 8B EC 83 EC 3C 56 8B F1 68 F8 FC 42 01"),
+        {IsCall(CALL_HasSplit) && CheckBytes(CALL_HasSplit - 7, Pick("68 A0 79 0B 01 8B CF", "68 F8 79 0B 01 8B CF")) &&
+             CheckBytes(FN_IsEntryUrl, Pick("55 8B EC 83 EC 3C 56 8B F1 68 F8 FC 42 01", "55 8B EC 83 EC 3C 56 8B F1 68 B8 0D 43 01")),
          "LoadMap split option"},
         {CheckBytes(FN_SessionGetInt, "8B 41 28 85 C0 74 18 8B 40 5C 8B 4C 24 04"), "Session::GetInt"},
-        {CheckBytes(FN_ConstructObject, "55 8B EC 56 8B 75 08 57") && CheckBytes(FN_TransientPkg, "A1 54 7F 40 01 C3") &&
-             CheckBytes(0x0084AC4D, "89 43 54 FF 35 D8 5E 26 01"),
+        {CheckBytes(FN_ConstructObject, "55 8B EC 56 8B 75 08 57") &&
+             CheckBytes(FN_TransientPkg, Pick("A1 54 7F 40 01 C3", "A1 14 90 40 01 C3")) &&
+             CheckBytes(SITE_InputCtor, Pick("89 43 54 FF 35 D8 5E 26 01", "89 43 54 FF 35 78 6F 26 01")),
          "UInput construction"},
         {CheckBytes(FN_GetProfile, "8B 54 24 04 33 C0 83 FA 03 77 07 8B 84 91 A8 00 00 00 C2 04 00") &&
-             U32(reinterpret_cast<void*>(0x00F3BD9C), VF_SignIn) == 0x00414EE5,
+             U32(reinterpret_cast<void*>(VT_ProfileMgr), VF_SignIn) == FN_SignIn,
          "profile manager"},
         {IatIsOrdinal(IAT_XGetState, "XINPUT1_3.dll", 2) && IatIsOrdinal(IAT_XSetState, "XINPUT1_3.dll", 3), "XInput imports"},
-        {CheckBytes(0x008F0B7A, "8B CE E8 88 F4 FF FF 85 C0") && CheckBytes(0x008F108E, "8B CE E8 74 EF FF FF 85 C0 0F 84"),
+        {CheckBytes(SITE_GateCall1, "8B CE E8 88 F4 FF FF 85 C0") && CheckBytes(SITE_GateCall2, "8B CE E8 74 EF FF FF 85 C0 0F 84"),
          "pad gate callers"},
     };
     bool all = true;
@@ -1286,12 +1333,12 @@ void Install() {
               Chain(CALL_DIPoll, FN_DIPoll, &Hook_DIPoll, &g_origDIPoll) &&
               Chain(CALL_Layout, FN_Layout, &Hook_Layout, &g_origLayout) &&
               Chain(CALL_HasSplit, FN_HasOption, &Hook_HasSplit, &g_origHasOpt) &&
-              WriteJmp(FN_PadGate, reinterpret_cast<void*>(&Stub_PadGate));
+              WriteJmp(FN_PadGate, reinterpret_cast<void*>(kUbi ? &Stub_PadGateUbi : &Stub_PadGate));
     g_installed = ok;
     Log(ok ? "Core hooks installed (menu commands, input, rumble, pads, gate, layout, split URL)" : "A core patch failed");
     if (!ok) return;
 
-    if (CheckBytes(SITE_ConnTypes, "68 D4 DA 1A 01 8D 4D 1C E8") && WriteJmp(SITE_ConnTypes, reinterpret_cast<void*>(&Stub_ConnTypes)))
+    if (CheckBytes(SITE_ConnTypes, Pick("68 D4 DA 1A 01 8D 4D 1C E8", "68 FC DC 1A 01 8D 4D 1C E8")) && WriteJmp(SITE_ConnTypes, reinterpret_cast<void*>(&Stub_ConnTypes)))
         Log("Menu entry hook installed (GetConnectionTypes)");
     else
         Log("GetConnectionTypes differs; no SPLIT SCREEN menu entry");
@@ -1315,17 +1362,20 @@ void Install() {
         CheckBytes(CALL_VpOne + 5, "8B 4F 28 8B 01 6A 02 FF 50 58") &&
         ChainStub(CALL_VpLoop, FN_GViewport, &Stub_VpLoop, &s_nextVpLoop) &&
         ChainStub(CALL_VpOne, FN_GViewport, &Stub_VpOne, &s_nextVpOne)) {
-        g_hudPathsOk = CheckBytes(SITE_HudPath1, "68 88 ED 1A 01") && CheckBytes(SITE_HudPath2, "68 6C ED 1A 01") &&
+        g_hudPathsOk = CheckBytes(SITE_HudPath1, Pick("68 88 ED 1A 01", "68 B0 EF 1A 01")) &&
+                       CheckBytes(SITE_HudPath2, Pick("68 6C ED 1A 01", "68 94 EF 1A 01")) &&
                        strcmp(reinterpret_cast<const char*>(STR_HudMulti), "Ingame\\HUD_Multi.swf") == 0;
-        Log(g_hudPathsOk ? "HUD viewport hooks installed (0x858F12, 0x858FB8)"
-                         : "HUD movie choice differs; top/bottom keeps the game's split HUDs");
+        if (g_hudPathsOk)
+            Log("HUD viewport hooks installed (0x%lX, 0x%lX)", CALL_VpLoop, CALL_VpOne);
+        else
+            Log("HUD movie choice differs; top/bottom keeps the game's split HUDs");
         SetHudPaths();
     } else {
         Log("Flash viewport code differs; top/bottom keeps the game's split HUDs");
     }
 
     if (CheckBytes(SITE_PromptWidths, "33 F6 39 7B 10 0F 8E") && WriteJmp(SITE_PromptWidths, reinterpret_cast<void*>(&Stub_PromptWidths)))
-        Log("Prompt width rebuild fix installed (0xDA3E2D)");
+        Log("Prompt width rebuild fix installed (0x%lX)", SITE_PromptWidths);
     else
         Log("Prompt HUD code differs; prompt widths left alone");
 
@@ -1371,8 +1421,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         Log("%s split screen is on: this mod steps aside", other);
         return TRUE;
     }
+    Log("Game build: %s", scc::BuildName(scc::GameBuild()));
     if (!ExeOk()) {
-        Log("Not retail Conviction_game.exe 1.04; nothing installed");
+        Log("Not available on this Conviction_game.exe build; nothing installed");
         return TRUE;
     }
     Install();
