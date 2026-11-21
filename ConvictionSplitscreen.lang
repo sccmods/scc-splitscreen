@@ -1,0 +1,314 @@
+# ConvictionSplitscreen: the INI's ;@ text in every language the mod manager offers. UTF-8.
+# One group per English text (en=...), then each language. check-ini lists what is missing.
+
+en=SPLIT SCREEN
+fr=ÉCRAN PARTAGÉ
+it=SCHERMO CONDIVISO
+de=SPLITSCREEN
+es=PANTALLA DIVIDIDA
+nb=DELT SKJERM
+nl=GEDEELD SCHERM
+sv=DELAD SKÄRM
+da=DELT SKÆRM
+ru=РАЗДЕЛЕННЫЙ ЭКРАН
+uk=РОЗДІЛЕНИЙ ЕКРАН
+zh=分屏
+
+en=Two players on one PC in co-op, each with half the screen.
+fr=Deux joueurs sur un PC en coop, chacun sur une moitié d'écran.
+it=Due giocatori su un PC in co-op, ognuno con metà schermo.
+de=Zwei Spieler an einem PC im Koop, jeder mit halbem Bildschirm.
+es=Dos jugadores en un PC en cooperativo, cada uno con media pantalla.
+nb=To spillere på én PC i co-op, hver med halve skjermen.
+nl=Twee spelers op één pc in coöp, elk met een half scherm.
+sv=Två spelare på en dator i co-op, med varsin halva av skärmen.
+da=To spillere på én pc i co-op, hver med halvdelen af skærmen.
+ru=Два игрока на одном ПК в кооперативе, у каждого половина экрана.
+uk=Двоє гравців на одному ПК у кооперативі, кожен на половині екрана.
+zh=两名玩家在一台电脑上合作，各占半个屏幕。
+
+en=ENABLED
+fr=ACTIVÉ
+it=ATTIVA
+de=AKTIVIERT
+es=ACTIVADO
+nb=AKTIVERT
+nl=INGESCHAKELD
+sv=AKTIVERAD
+da=AKTIVERET
+ru=ВКЛЮЧЕНО
+uk=УВІМКНЕНО
+zh=启用
+
+en=Turns this mod's effect on.
+fr=Active l'effet de ce mod.
+it=Attiva l'effetto di questa mod.
+de=Schaltet die Mod ein.
+es=Activa el efecto de este mod.
+nb=Slår på effekten av modden.
+nl=Schakelt het effect van deze mod in.
+sv=Slår på moddens effekt.
+da=Slår moddens effekt til.
+ru=Включает эффект этого мода.
+uk=Вмикає дію цього моду.
+zh=开启此模组的效果。
+
+en=LAYOUT
+fr=DISPOSITION
+it=DISPOSIZIONE
+de=AUFTEILUNG
+es=DISPOSICIÓN
+nb=OPPSETT
+nl=INDELING
+sv=LAYOUT
+da=LAYOUT
+ru=РАСПОЛОЖЕНИЕ
+uk=РОЗТАШУВАННЯ
+zh=布局
+
+en=SIDE BY SIDE
+fr=CÔTE À CÔTE
+it=AFFIANCATO
+de=NEBENEINANDER
+es=LADO A LADO
+nb=SIDE OM SIDE
+nl=NAAST ELKAAR
+sv=SIDA VID SIDA
+da=SIDE OM SIDE
+ru=СЛЕВА И СПРАВА
+uk=ПОРУЧ
+zh=左右
+
+en=TOP AND BOTTOM
+fr=HAUT ET BAS
+it=SOPRA E SOTTO
+de=ÜBEREINANDER
+es=ARRIBA Y ABAJO
+nb=OVER OG UNDER
+nl=BOVEN EN ONDER
+sv=ÖVER OCH UNDER
+da=TOP OG BUND
+ru=СВЕРХУ И СНИЗУ
+uk=ЗГОРИ Й ЗНИЗУ
+zh=上下
+
+en=How the screen is split.
+fr=Manière dont l'écran est partagé.
+it=Come viene diviso lo schermo.
+de=Wie der Bildschirm geteilt wird.
+es=Cómo se divide la pantalla.
+nb=Hvordan skjermen deles.
+nl=Hoe het scherm wordt verdeeld.
+sv=Hur skärmen delas.
+da=Hvordan skærmen deles.
+ru=Как делится экран.
+uk=Як ділиться екран.
+zh=屏幕的分割方式。
+
+en=PLAYER 1
+fr=JOUEUR 1
+it=GIOCATORE 1
+de=SPIELER 1
+es=JUGADOR 1
+nb=SPILLER 1
+nl=SPELER 1
+sv=SPELARE 1
+da=SPILLER 1
+ru=ИГРОК 1
+uk=ГРАВЕЦЬ 1
+zh=玩家 1
+
+en=KEYBOARD AND MOUSE
+fr=CLAVIER ET SOURIS
+it=TASTIERA E MOUSE
+de=TASTATUR UND MAUS
+es=TECLADO Y RATÓN
+nb=TASTATUR OG MUS
+nl=TOETSENBORD EN MUIS
+sv=TANGENTBORD OCH MUS
+da=TASTATUR OG MUS
+ru=КЛАВИАТУРА И МЫШЬ
+uk=КЛАВІАТУРА Й МИША
+zh=键盘和鼠标
+
+en=CONTROLLER 1
+fr=MANETTE 1
+it=CONTROLLER 1
+de=CONTROLLER 1
+es=MANDO 1
+nb=HÅNDKONTROLL 1
+nl=CONTROLLER 1
+sv=HANDKONTROLL 1
+da=CONTROLLER 1
+ru=ГЕЙМПАД 1
+uk=ГЕЙМПАД 1
+zh=手柄 1
+
+en=CONTROLLER 2
+fr=MANETTE 2
+it=CONTROLLER 2
+de=CONTROLLER 2
+es=MANDO 2
+nb=HÅNDKONTROLL 2
+nl=CONTROLLER 2
+sv=HANDKONTROLL 2
+da=CONTROLLER 2
+ru=ГЕЙМПАД 2
+uk=ГЕЙМПАД 2
+zh=手柄 2
+
+en=CONTROLLER 3
+fr=MANETTE 3
+it=CONTROLLER 3
+de=CONTROLLER 3
+es=MANDO 3
+nb=HÅNDKONTROLL 3
+nl=CONTROLLER 3
+sv=HANDKONTROLL 3
+da=CONTROLLER 3
+ru=ГЕЙМПАД 3
+uk=ГЕЙМПАД 3
+zh=手柄 3
+
+en=CONTROLLER 4
+fr=MANETTE 4
+it=CONTROLLER 4
+de=CONTROLLER 4
+es=MANDO 4
+nb=HÅNDKONTROLL 4
+nl=CONTROLLER 4
+sv=HANDKONTROLL 4
+da=CONTROLLER 4
+ru=ГЕЙМПАД 4
+uk=ГЕЙМПАД 4
+zh=手柄 4
+
+en=What player 1 plays with.
+fr=Ce avec quoi le joueur 1 joue.
+it=Con cosa gioca il giocatore 1.
+de=Womit Spieler 1 spielt.
+es=Con qué juega el jugador 1.
+nb=Hva spiller 1 spiller med.
+nl=Waarmee speler 1 speelt.
+sv=Vad spelare 1 spelar med.
+da=Hvad spiller 1 spiller med.
+ru=Чем управляет игрок 1.
+uk=Чим грає гравець 1.
+zh=玩家 1 使用的控制设备。
+
+en=PLAYER 2
+fr=JOUEUR 2
+it=GIOCATORE 2
+de=SPIELER 2
+es=JUGADOR 2
+nb=SPILLER 2
+nl=SPELER 2
+sv=SPELARE 2
+da=SPILLER 2
+ru=ИГРОК 2
+uk=ГРАВЕЦЬ 2
+zh=玩家 2
+
+en=Player 2's controller.
+fr=Manette du joueur 2.
+it=Il controller del giocatore 2.
+de=Controller von Spieler 2.
+es=El mando del jugador 2.
+nb=Håndkontrollen til spiller 2.
+nl=De controller van speler 2.
+sv=Spelare 2:s handkontroll.
+da=Spiller 2's controller.
+ru=Геймпад игрока 2.
+uk=Геймпад гравця 2.
+zh=玩家 2 的手柄。
+
+en=PLAYER 2 PROFILE
+fr=PROFIL DU JOUEUR 2
+it=PROFILO GIOCATORE 2
+de=PROFIL SPIELER 2
+es=PERFIL DEL JUGADOR 2
+nb=PROFIL FOR SPILLER 2
+nl=PROFIEL SPELER 2
+sv=SPELARE 2:S PROFIL
+da=PROFIL FOR SPILLER 2
+ru=ПРОФИЛЬ ИГРОКА 2
+uk=ПРОФІЛЬ ГРАВЦЯ 2
+zh=玩家 2 档案
+
+en=Profile name for player 2.
+fr=Nom de profil du joueur 2.
+it=Nome del profilo del giocatore 2.
+de=Profilname für Spieler 2.
+es=Nombre de perfil del jugador 2.
+nb=Profilnavn for spiller 2.
+nl=Profielnaam voor speler 2.
+sv=Profilnamn för spelare 2.
+da=Profilnavn for spiller 2.
+ru=Имя профиля игрока 2.
+uk=Назва профілю для гравця 2.
+zh=玩家 2 的档案名称。
+
+en=PLAYER 2 CAN PAUSE
+fr=PAUSE POUR LE JOUEUR 2
+it=PAUSA PER GIOCATORE 2
+de=SPIELER 2 DARF PAUSIEREN
+es=EL JUGADOR 2 PUEDE PAUSAR
+nb=SPILLER 2 KAN PAUSE
+nl=SPELER 2 KAN PAUZEREN
+sv=SPELARE 2 KAN PAUSA
+da=SPILLER 2 KAN PAUSE
+ru=ПАУЗА ДЛЯ ИГРОКА 2
+uk=ГРАВЕЦЬ 2 СТАВИТЬ ПАУЗУ
+zh=玩家 2 可暂停
+
+en=Player 2's START opens the pause menu.
+fr=Le bouton START du joueur 2 ouvre le menu pause.
+it=START del giocatore 2 apre il menu di pausa.
+de=START von Spieler 2 öffnet das Pausenmenü.
+es=START del jugador 2 abre el menú de pausa.
+nb=START hos spiller 2 åpner pausemenyen.
+nl=START van speler 2 opent het pauzemenu.
+sv=Spelare 2:s START öppnar pausmenyn.
+da=Spiller 2's START åbner pausemenuen.
+ru=START игрока 2 открывает меню паузы.
+uk=START гравця 2 відкриває меню паузи.
+zh=玩家 2 的 START 键打开暂停菜单。
+
+en=SPLIT FOV
+fr=FOV PARTAGÉ
+it=FOV DIVISO
+de=SPLIT-FOV
+es=FOV DIVIDIDO
+nb=DELT FOV
+nl=FOV GEDEELD SCHERM
+sv=DELAD FOV
+da=DELT FOV
+ru=FOV ПРИ РАЗДЕЛЕНИИ
+uk=FOV РОЗДІЛЕННЯ
+zh=分屏 FOV
+
+en=AUTO
+fr=AUTO
+it=AUTO
+de=AUTO
+es=AUTO
+nb=AUTO
+nl=AUTO
+sv=AUTO
+da=AUTO
+ru=АВТО
+uk=АВТО
+zh=自动
+
+en=Zoom in split screen. 0 = automatic.
+fr=Zoom en écran partagé. 0 = automatique.
+it=Zoom a schermo condiviso. 0 = automatico.
+de=Zoom im Splitscreen. 0 = automatisch.
+es=Zoom en pantalla dividida. 0 = automático.
+nb=Zoom i delt skjerm. 0 = automatisk.
+nl=Zoom bij gedeeld scherm. 0 = automatisch.
+sv=Zoom i delad skärm. 0 = automatiskt.
+da=Zoom i delt skærm. 0 = automatisk.
+ru=Масштаб на разделенном экране. 0 = автоматически.
+uk=Наближення на розділеному екрані. 0 = автоматично.
+zh=分屏时的视野缩放。0 = 自动。
