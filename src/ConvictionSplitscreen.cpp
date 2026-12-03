@@ -324,10 +324,12 @@ void SignInPlayer2(BYTE* pm) {
         prof ? "ok" : "MISSING", static_cast<int>(U32(pm, PM_Slot1)));
 }
 
-// Player 2's lobby input lives only while a front-end map is loaded. A map load destroys it (vp+0x64
-// keeps no reference through GC) but leaves vp+0x60 pointing at the freed object, and the next menu binds
-// its actions there (0x88C7AB -> 0x854CFD): a crash on return to the menu. So it is detached at every
-// LoadMap during a session and made again by the next front-end menu command.
+// Player 2's lobby input lives only while a front-end map is loaded. Kept across a split match, it was
+// destroyed by the engine during the map loads (which step is not known; its vp+0x64 entry was nulled,
+// +0x60 was left pointing at the freed object), and the next menu bound its actions there
+// (0x88C7AB -> 0x854CFD): a crash on return to the menu. So it is detached at every LoadMap during a
+// session and made again by the next front-end menu command. DropStaleLobbyInput catches a kill at any
+// other time: a destroyed input is still at +0x60 but no longer in +0x64.
 void AttachLobbyInput(BYTE* e, const char* why) {
     BYTE* v1 = Vp1(e);
     if (!v1) {
@@ -339,6 +341,20 @@ void AttachLobbyInput(BYTE* e, const char* why) {
     SetId(PTR(v1, VP_Input + 4), 0);
     SetId(PTR(v1, VP_Input2), 1);
     Log("Lobby inputs (%s): player 1 %p, player 2 %p", why, PTR(v1, VP_Input), PTR(v1, VP_Input2));
+}
+
+// vp1+0x60 set but absent from the inputs array: the engine destroyed it. Pointer compares only (never
+// dereferences it); clears +0x60 so the re-attach below makes a new one.
+void DropStaleLobbyInput(BYTE* e, const char* where) {
+    BYTE* v1 = e ? Vp1(e) : nullptr;
+    DWORD in = v1 ? U32(v1, VP_Input2) : 0;
+    if (!in) return;
+    const DWORD* items = reinterpret_cast<const DWORD*>(PTR(v1, VP_Inputs));
+    int n = static_cast<int>(U32(v1, VP_Inputs + 4));
+    for (int i = 0; items && i < n; ++i)
+        if (items[i] == in) return;
+    R32(v1, VP_Input2) = 0;
+    Log("Lobby input %08lX was destroyed by the game (%s); dropped", in, where);
 }
 
 // Drops vp1's second input without the game's vtbl+0xE4 (that also signs player 2 out): out of the inputs
@@ -527,6 +543,7 @@ void __fastcall Hook_Layout(BYTE* e, void* edx) {
     __try {
         BYTE* v1 = Vp1(e);
         if (!v1) return;
+        DropStaleLobbyInput(e, "map layout");
         SetMenuWidthPatch();
         SetHudPaths();
         if (SplitFlag(e)) ApplySplit(e, v1, "map load");
@@ -600,6 +617,7 @@ int CommandCommon(CmdFn orig, BYTE* mgr, void* edx, const char* cmd, const char*
     if (g_session && g_enabled && !Net()) {
         __try {
             BYTE* e = Engine();
+            DropStaleLobbyInput(e, "menu command");
             BYTE* v1 = e ? Vp1(e) : nullptr;
             if (v1 && !Vp2(e) && !PTR(v1, VP_Input2)) AttachLobbyInput(e, "back in the menu");
         } __except (EXCEPTION_EXECUTE_HANDLER) {
