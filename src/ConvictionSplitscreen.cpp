@@ -324,15 +324,11 @@ void SignInPlayer2(BYTE* pm) {
         prof ? "ok" : "MISSING", static_cast<int>(U32(pm, PM_Slot1)));
 }
 
-void StartSession(BYTE* e) {
-    if (Net()) {
-        Log("Split session refused: networked session");
-        return;
-    }
-    g_session = true;
-    g_endPending = false;
-    Log("Split session started");
-    if (BYTE* pm = ProfileMgr(e)) SignInPlayer2(pm);
+// Player 2's lobby input lives only while a front-end map is loaded. A map load destroys it (vp+0x64
+// keeps no reference through GC) but leaves vp+0x60 pointing at the freed object, and the next menu binds
+// its actions there (0x88C7AB -> 0x854CFD): a crash on return to the menu. So it is detached at every
+// LoadMap during a session and made again by the next front-end menu command.
+void AttachLobbyInput(BYTE* e, const char* why) {
     BYTE* v1 = Vp1(e);
     if (!v1) {
         Log("No viewport; player 2 has no lobby input");
@@ -342,7 +338,30 @@ void StartSession(BYTE* e) {
     SetId(PTR(v1, VP_Input), 0);
     SetId(PTR(v1, VP_Input + 4), 0);
     SetId(PTR(v1, VP_Input2), 1);
-    Log("Lobby inputs: player 1 %p, player 2 %p", PTR(v1, VP_Input), PTR(v1, VP_Input2));
+    Log("Lobby inputs (%s): player 1 %p, player 2 %p", why, PTR(v1, VP_Input), PTR(v1, VP_Input2));
+}
+
+// Drops vp1's second input without the game's vtbl+0xE4 (that also signs player 2 out): out of the inputs
+// array and +0x60, so nothing keeps a pointer once the map load frees it.
+void DetachLobbyInput(BYTE* e) {
+    BYTE* v1 = e ? Vp1(e) : nullptr;
+    BYTE* in = v1 ? PTR(v1, VP_Input2) : nullptr;
+    if (!in) return;
+    reinterpret_cast<int(__fastcall*)(void*, void*, void*)>(FN_ArrayRemove)(v1 + VP_Inputs, nullptr, v1 + VP_Input2);
+    R32(v1, VP_Input2) = 0;
+    Log("Lobby input %p detached for the map load", in);
+}
+
+void StartSession(BYTE* e) {
+    if (Net()) {
+        Log("Split session refused: networked session");
+        return;
+    }
+    g_session = true;
+    g_endPending = false;
+    Log("Split session started");
+    if (BYTE* pm = ProfileMgr(e)) SignInPlayer2(pm);
+    AttachLobbyInput(e, "session start");
 }
 
 void EndSession(BYTE* e, const char* why) {
@@ -527,6 +546,7 @@ int __fastcall Hook_HasSplit(BYTE* url, void* edx, const char* opt) {
     int r = g_origHasOpt(url, edx, opt);
     if (!g_installed || !g_session) return r;
     __try {
+        DetachLobbyInput(Engine());  // early in LoadMap, before the old level is unloaded
         bool entry = reinterpret_cast<ThisIntFn>(FN_IsEntryUrl)(url, nullptr) != 0;
         if (entry) return r;
         int mode = SessionMode();
@@ -574,6 +594,16 @@ int CommandCommon(CmdFn orig, BYTE* mgr, void* edx, const char* cmd, const char*
         if (g_session && !R32(mgr, MGR_Split) && !R32(mgr, MGR_Solo)) {
             R32(mgr, MGR_Split) = R32(mgr, MGR_Solo) = 1;
             Log("New menu manager %p: split flags restored", mgr);
+        }
+    }
+    // Back in the front end after a split map: player 2's lobby input again, before the menu binds it.
+    if (g_session && g_enabled && !Net()) {
+        __try {
+            BYTE* e = Engine();
+            BYTE* v1 = e ? Vp1(e) : nullptr;
+            if (v1 && !Vp2(e) && !PTR(v1, VP_Input2)) AttachLobbyInput(e, "back in the menu");
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            Log("Lobby input faulted (%08lX)", GetExceptionCode());
         }
     }
     int res = orig(mgr, edx, cmd, args, x);
