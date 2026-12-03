@@ -93,6 +93,14 @@ const DWORD FN_IsEntryUrl = VA(0x00872422, 0x00872688);      // thiscall(url)
 const DWORD VT_PreGameMgr = VA(0x011ACE64, 0x011AD08C);
 constexpr DWORD SLOT_Command = 0x2C;
 const DWORD FN_Command = VA(0x00D7C2EA, 0x00D7BF9F);
+// FlashMenu3DManager (RTTI .?AVFlashMenu3DManager@@, the front end's `menu` map manager, factory type 4)
+// derives from the pre-game manager, overrides the command handler (+0x2C) and calls the base handler
+// directly (call rel32 at +0x3E), so the base slot never sees its commands and no session would start.
+// Ubisoft Connect 2015 only for now: the retail vtable is not mapped (0 = not hooked there).
+const DWORD VT_Menu3DMgr = VA(0, 0x011AE974);
+const DWORD FN_Command3D = VA(0, 0x00D80B79);
+constexpr DWORD OFF_Command3DBaseCall = 0x3E;
+constexpr const char* RTTI_Menu3DMgr = ".?AVFlashMenu3DManager@@";
 const DWORD VT_WinViewport = VA(0x010EAB3C, 0x010EAB14);
 constexpr DWORD SLOT_Rumble = 0x60, SLOT_ReadInput = 0x68, SLOT_AssignPad = 0xD0;
 const DWORD FN_Rumble = VA(0x008EFD29, 0x008F0330);
@@ -544,7 +552,8 @@ int __fastcall Hook_HasSplit(BYTE* url, void* edx, const char* opt) {
 // Pre-game menu commands
 // ---------------------------------------------------------------------------------------------
 using CmdFn = int(__fastcall*)(void*, void*, const char*, const char*, int);
-CmdFn g_origCmd = nullptr;
+CmdFn g_origCmd = nullptr;    // CFlashMenuPreGameManager +0x2C
+CmdFn g_origCmd3D = nullptr;  // FlashMenu3DManager +0x2C (calls the base handler itself, not through the slot)
 
 void LogCmd(const char* cmd, const char* args) {
     if (!g_cfg.logMenu || g_menuLines >= 3000) return;
@@ -555,8 +564,9 @@ void LogCmd(const char* cmd, const char* args) {
     }
 }
 
-int __fastcall Hook_Command(BYTE* mgr, void* edx, const char* cmd, const char* args, int x) {
-    if (!g_installed) return g_origCmd(mgr, edx, cmd, args, x);
+// Shared by both managers' command hooks; orig is the hooked class's own handler.
+int CommandCommon(CmdFn orig, BYTE* mgr, void* edx, const char* cmd, const char* args, int x) {
+    if (!g_installed) return orig(mgr, edx, cmd, args, x);
     if (g_session || g_cfg.logMenu) LogCmd(cmd, args);
     // A new pre-game manager (back from a split match): it starts with the split flags clear.
     if (mgr != g_mgr) {
@@ -566,7 +576,7 @@ int __fastcall Hook_Command(BYTE* mgr, void* edx, const char* cmd, const char* a
             Log("New menu manager %p: split flags restored", mgr);
         }
     }
-    int res = g_origCmd(mgr, edx, cmd, args, x);
+    int res = orig(mgr, edx, cmd, args, x);
     __try {
         bool on = R32(mgr, MGR_Split) && R32(mgr, MGR_Solo);
         BYTE* e = Engine();
@@ -576,6 +586,14 @@ int __fastcall Hook_Command(BYTE* mgr, void* edx, const char* cmd, const char* a
         Log("Session update faulted (%08lX)", GetExceptionCode());
     }
     return res;
+}
+
+int __fastcall Hook_Command(BYTE* mgr, void* edx, const char* cmd, const char* args, int x) {
+    return CommandCommon(g_origCmd, mgr, edx, cmd, args, x);
+}
+
+int __fastcall Hook_Command3D(BYTE* mgr, void* edx, const char* cmd, const char* args, int x) {
+    return CommandCommon(g_origCmd3D, mgr, edx, cmd, args, x);
 }
 
 // GetConnectionTypes without PLAYERMATCH: add id 2 "SplitScreen" after FindMatch / PlayWithFriends.
@@ -1272,6 +1290,41 @@ bool WriteJmp(DWORD at, const void* fn) {
 
 bool SlotIs(DWORD vt, DWORD slot, DWORD fn) { return U32(reinterpret_cast<void*>(vt), slot) == fn; }
 
+// MSVC RTTI: vtable[-1] = complete object locator, +0xC its type descriptor, name at +8.
+bool RttiIs(DWORD vt, const char* name) {
+    __try {
+        const BYTE* col = reinterpret_cast<const BYTE*>(*reinterpret_cast<const DWORD*>(vt - 4));
+        const BYTE* td = PTR(col, 0xC);
+        return strcmp(reinterpret_cast<const char*>(td + 8), name) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The front-end manager's own command handler (optional; see VT_Menu3DMgr). It must still call the base
+// handler directly, so a command never runs through both hooks.
+void InstallFrontEndCommand() {
+    if (!VT_Menu3DMgr) {
+        Log("Front-end menu manager (FlashMenu3DManager) not mapped on this build; base command hook only");
+        return;
+    }
+    const DWORD call = FN_Command3D + OFF_Command3DBaseCall;
+    bool ok = RttiIs(VT_Menu3DMgr, RTTI_Menu3DMgr) && SlotIs(VT_Menu3DMgr, SLOT_Command, FN_Command3D) &&
+              CheckBytes(FN_Command3D, "55 8D 6C 24 94 81 EC A0 00 00 00 53 56 57 33 FF 47") &&
+              CheckBytes(call - 11, "FF 75 7C 8B CB FF 75 78 FF 75 74 E8") && IsCall(call) &&
+              call + 5 + *reinterpret_cast<const LONG*>(call + 1) == FN_Command;
+    if (!ok) {
+        Log("Warning: front-end menu manager (FlashMenu3DManager) command handler differs; SPLIT SCREEN from the "
+            "main menu will not start a split session (no player 2 profile or lobby input)");
+        return;
+    }
+    g_origCmd3D = reinterpret_cast<CmdFn>(FN_Command3D);
+    if (PatchSlot(VT_Menu3DMgr, SLOT_Command, reinterpret_cast<void*>(&Hook_Command3D)))
+        Log("Front-end menu command hook installed (FlashMenu3DManager 0x%lX +0x%lX)", VT_Menu3DMgr, SLOT_Command);
+    else
+        Log("Warning: front-end menu command hook could not be written; split sessions will not start from the main menu");
+}
+
 void Install() {
     struct Check {
         bool ok;
@@ -1337,6 +1390,8 @@ void Install() {
     g_installed = ok;
     Log(ok ? "Core hooks installed (menu commands, input, rumble, pads, gate, layout, split URL)" : "A core patch failed");
     if (!ok) return;
+
+    InstallFrontEndCommand();
 
     if (CheckBytes(SITE_ConnTypes, Pick("68 D4 DA 1A 01 8D 4D 1C E8", "68 FC DC 1A 01 8D 4D 1C E8")) && WriteJmp(SITE_ConnTypes, reinterpret_cast<void*>(&Stub_ConnTypes)))
         Log("Menu entry hook installed (GetConnectionTypes)");
