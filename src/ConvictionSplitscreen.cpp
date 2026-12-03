@@ -381,6 +381,7 @@ void StartSession(BYTE* e) {
 }
 
 void EndSession(BYTE* e, const char* why) {
+    DropStaleLobbyInput(e, "session end");
     g_session = false;
     g_endPending = false;
     Log("Split session ended (%s)", why);
