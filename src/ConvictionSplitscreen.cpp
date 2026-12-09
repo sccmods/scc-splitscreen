@@ -26,8 +26,8 @@
 // in screen space). Prompt width arrays are cleared before the game refills them. Prompt glyphs follow
 // each player's device (player 2 always a pad).
 //
-// Offline only: nothing acts while the net flag 0x142DFC4 is set. Steps aside if another installed mod's
-// split screen is on. Every site is checked against its bytes first.
+// Offline only: nothing acts while the net flag 0x142DFC4 is set. Every site is checked against its
+// bytes first.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -171,7 +171,6 @@ struct FStr {  // FString (0x14 bytes); padded
 // ---------------------------------------------------------------------------------------------
 char g_dir[MAX_PATH];
 bool g_enabled = true;
-bool g_stepAside = false;
 bool g_installed = false;
 
 struct Cfg {
@@ -1518,11 +1517,6 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     LoadCfg(true);
     if (!g_enabled) {
         Log("Enabled=0: nothing installed");
-        return TRUE;
-    }
-    if (const char* other = scc::DoneByOther(scc::Job::Splitscreen)) {
-        g_stepAside = true;
-        Log("%s split screen is on: this mod steps aside", other);
         return TRUE;
     }
     Log("Game build: %s", scc::BuildName(scc::GameBuild()));
