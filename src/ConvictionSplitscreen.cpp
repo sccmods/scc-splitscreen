@@ -67,7 +67,7 @@ namespace {
 // Byte patterns with an absolute address in them: Pick(retail, Ubisoft Connect).
 // ---------------------------------------------------------------------------------------------
 using scc::VA;
-const bool kUbi = scc::GameBuild() == scc::BUILD_UBI2015;
+const bool kUbi = scc::UbiLayout();
 const char* Pick(const char* retail, const char* ubi) { return kUbi ? ubi : retail; }
 
 const DWORD FN_GetEngine = VA(0x00792C63, 0x00792ECC);
@@ -683,8 +683,9 @@ __declspec(naked) static void Stub_ConnTypes() {
     }
 }
 
-// Pad gate 0x8F0009 (ecx = viewport). The callers keep the pad slot / device in edx: only eax may change.
-// Retail 1.04 copy; Stub_PadGateUbi below is the same with the Ubisoft Connect build's globals.
+// The callers carry the pad slot in EDX; only EAX may change.
+static DWORD s_padCount = scc::VA(0x01430E4C, 0x01431F14);
+static DWORD s_padDevice = scc::VA(0x013A217C, 0x013A323C);
 __declspec(naked) static void Stub_PadGate() {
     __asm {
         cmp byte ptr [s_gate], 0
@@ -692,44 +693,23 @@ __declspec(naked) static void Stub_PadGate() {
         movzx eax, byte ptr [s_focus]
         ret
     orig:
+        push edx
         xor eax, eax
         cmp dword ptr [ecx + 0x414], eax
         je done
-        cmp dword ptr ds:[0x01430E4C], eax
+        mov edx, s_padCount
+        cmp dword ptr [edx], eax
         je done
         cmp dword ptr [ecx + 0x388], eax
         jne one
-        cmp dword ptr ds:[0x013A217C], eax
+        mov edx, s_padDevice
+        cmp dword ptr [edx], eax
         je done
     one:
         xor eax, eax
         inc eax
     done:
-        ret
-    }
-}
-
-// Ubisoft Connect 2015 gate 0x8F0610: pad count 0x1431F14, 0x13A323C.
-__declspec(naked) static void Stub_PadGateUbi() {
-    __asm {
-        cmp byte ptr [s_gate], 0
-        je orig
-        movzx eax, byte ptr [s_focus]
-        ret
-    orig:
-        xor eax, eax
-        cmp dword ptr [ecx + 0x414], eax
-        je done
-        cmp dword ptr ds:[0x01431F14], eax
-        je done
-        cmp dword ptr [ecx + 0x388], eax
-        jne one
-        cmp dword ptr ds:[0x013A323C], eax
-        je done
-    one:
-        xor eax, eax
-        inc eax
-    done:
+        pop edx
         ret
     }
 }
@@ -1317,6 +1297,7 @@ bool ChainGlyphSlots() {
     int n = 0;
     for (int i = 0; i < kNumGlyph; ++i) {
         GlyphSite& g = g_glyph[i];
+        if (!g.slot || !g.fn) continue;
         DWORD cur = U32(reinterpret_cast<void*>(g.slot), 0);
         HMODULE owner = nullptr;
         bool other = cur != g.fn && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -1336,7 +1317,7 @@ bool WriteJmp(DWORD at, const void* fn) {
     return WriteCode(at, b, 5);
 }
 
-bool SlotIs(DWORD vt, DWORD slot, DWORD fn) { return U32(reinterpret_cast<void*>(vt), slot) == fn; }
+bool SlotIs(DWORD vt, DWORD slot, DWORD fn) { return vt && fn && U32(reinterpret_cast<void*>(vt), slot) == fn; }
 
 // MSVC RTTI: vtable[-1] = complete object locator, +0xC its type descriptor, name at +8.
 bool RttiIs(DWORD vt, const char* name) {
@@ -1388,7 +1369,7 @@ void Install() {
         {SlotIs(VT_WinViewport, SLOT_AssignPad, FN_AssignPad) &&
              CheckBytes(FN_AssignPad, Pick("8B 4C 24 04 8B 01 56 0F B6 35 1A 0E 43 01", "8B 4C 24 04 8B 01 56 0F B6 35 E2 1E 43 01")),
          "main pad assign"},
-        {CheckBytes(FN_PadGate, Pick("33 C0 39 81 14 04 00 00 74 1B 39 05 4C 0E 43 01 74 13 39 81 88 03 00 00 75 08 39 05 7C 21 3A 01 74 03 33 C0 40 C3",
+        {s_padCount && s_padDevice && CheckBytes(FN_PadGate, Pick("33 C0 39 81 14 04 00 00 74 1B 39 05 4C 0E 43 01 74 13 39 81 88 03 00 00 75 08 39 05 7C 21 3A 01 74 03 33 C0 40 C3",
                                      "33 C0 39 81 14 04 00 00 74 1B 39 05 14 1F 43 01 74 13 39 81 88 03 00 00 75 08 39 05 3C 32 3A 01 74 03 33 C0 40 C3")),
          "pad gate"},
         {IsCall(CALL_DIPoll), "DirectInput poll call"},
@@ -1434,7 +1415,7 @@ void Install() {
               Chain(CALL_DIPoll, FN_DIPoll, &Hook_DIPoll, &g_origDIPoll) &&
               Chain(CALL_Layout, FN_Layout, &Hook_Layout, &g_origLayout) &&
               Chain(CALL_HasSplit, FN_HasOption, &Hook_HasSplit, &g_origHasOpt) &&
-              WriteJmp(FN_PadGate, reinterpret_cast<void*>(kUbi ? &Stub_PadGateUbi : &Stub_PadGate));
+              WriteJmp(FN_PadGate, reinterpret_cast<void*>(&Stub_PadGate));
     g_installed = ok;
     Log(ok ? "Core hooks installed (menu commands, input, rumble, pads, gate, layout, split URL)" : "A core patch failed");
     if (!ok) return;
